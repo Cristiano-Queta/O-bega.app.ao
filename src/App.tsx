@@ -1,1268 +1,162 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
-import { OperationType, auth, db, googleProvider, handleFirestoreError } from './firebase';
+import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
-  ActiveDeliveryEvent,
-  ActiveMission,
-  AlgoContainerNode,
-  CartEntry,
-  GameItem,
-  GameOrder,
-  GameStoreState,
-  PlayerRole,
-  ShopId,
-  WorldTelemetry,
-} from './game/types';
-import { emitGameEvent } from './game/events';
-import {
-  createActiveMissionFromOffer,
-  getDestinationById,
-  getLevelInfo,
-} from './game/missions';
-import type { MissionRewardBanner } from './components/MissionHud';
-import { MultiplayerClient } from './game/multiplayerClient';
-import type {
-  PlazaFeedEvent,
-  RemotePlayerSnapshot,
-  RoomId,
-  RoomSummary,
-  SharedContestedMission,
-} from './game/multiplayerTypes';
-import {
-  SHOPS,
-  STORAGE_KEY,
-  computeRecommendations,
-  inferShopFromTerm,
-  loadGameState,
-  sanitizeDockerContainers,
-  saveGameState,
-} from './game/state';
-import {
-  createCloudOrder,
-  createPlayerStallItem,
-  deleteCloudItem,
-  ensureUserProfile,
-  incrementItemMetrics,
-  loadGlobalConfigs,
-  loadPlayerOrders,
-  loadPlayerVisibleItems,
-  loadUserSignals,
-  markOrderDelivered,
-  recordUserSignal,
-  updateUserCounters,
-  updateUserProfileFields,
-} from './game/firebaseRepo';
-import {
-  isAudioMuted,
-  playBuySound,
-  playDeliveryHorn,
-  playPopSound,
-  playSaleSound,
-  setAudioMuted,
-} from './game/audio';
-import type { VoxelWorldController } from './game/voxelWorld';
-import GameHud from './components/GameHud';
+  Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, Bell, Bike, Bot, Check,
+  CheckCircle2, ChevronDown, ChevronRight, Clock3, Copy, CreditCard, Download,
+  Filter, Headphones, LayoutDashboard, LogOut, MapPin, Menu, MessageCircle,
+  Package, Phone, Plus, Search, Settings, ShieldCheck, ShoppingBag, Store,
+  TrendingUp, Truck, Users, Wallet, X, Zap
+} from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { auth, googleProvider } from './firebase';
 
-const AdminPortal = lazy(() => import('./components/AdminPortal'));
-
-type PanelMode = null | 'shop' | 'search' | 'sell' | 'role' | 'algo' | 'cart';
-
-function detectAdminRoute(): boolean {
-  if (typeof window === 'undefined') return false;
-  const path = window.location.pathname.toLowerCase();
-  const hash = window.location.hash.toLowerCase();
-  const params = new URLSearchParams(window.location.search);
-  return (
-    path.startsWith('/admin') ||
-    hash.startsWith('#/admin') ||
-    hash === '#admin' ||
-    params.get('portal') === 'admin'
-  );
-}
+type Role = 'cliente' | 'entregador' | 'vendedor' | 'admin' | 'afiliado';
+type Section = 'inicio' | 'assistente' | 'pedidos' | 'entregas' | 'mapa' | 'lojas' | 'comunicacao' | 'carteira' | 'relatorios' | 'parceiros' | 'apoio' | 'definicoes';
+type Status = 'Recebido' | 'Confirmado' | 'Em preparação' | 'Pronto para recolha' | 'A caminho' | 'Entregue' | 'Cancelado';
+type Order = { id:string; customer:string; store:string; items:string; total:number; fee:number; status:Status; time:string; zone:string; rider:string; channel:string };
+type Tx = { id:string; title:string; detail:string; amount:number; date:string; kind:'in'|'out'|'pending' };
+type Product = { id:number; name:string; store:string; category:string; price:number; rating:number; eta:number; stock:string; icon:string };
+type Notice = { id:number; title:string; body:string; time:string; unread:boolean };
+const money = (v:number) => new Intl.NumberFormat('pt-AO',{maximumFractionDigits:0}).format(v) + ' Kz';
+const initialOrders:Order[] = [
+  {id:'BG-2048',customer:'Marta Manuel',store:'Mercado Fresco Talatona',items:'Arroz 25 kg, óleo, tomate',total:19500,fee:1500,status:'A caminho',time:'12:42',zone:'Talatona',rider:'Paulo M.',channel:'BEGA'},
+  {id:'BG-2047',customer:'João Pedro',store:'Cantinho da Grelha',items:'2 pratos do dia + sumo',total:8500,fee:1000,status:'Em preparação',time:'12:35',zone:'Benfica',rider:'Por atribuir',channel:'BEGA'},
+  {id:'MN-8821',customer:'Ana Costa',store:'Loja parceira MANO',items:'Cabaz de supermercado',total:26700,fee:1800,status:'Confirmado',time:'12:21',zone:'Talatona',rider:'Integração externa',channel:'MANO'},
+  {id:'BG-2046',customer:'Carlos A.',store:'Farmácia Central',items:'Produtos de higiene',total:6200,fee:800,status:'Entregue',time:'11:58',zone:'Maianga',rider:'Mário K.',channel:'BEGA'},
+];
+const products:Product[] = [
+  {id:1,name:'Arroz agulha 25 kg',store:'Mercado Fresco',category:'Supermercado',price:18000,rating:4.8,eta:35,stock:'Disponível',icon:'🌾'},
+  {id:2,name:'Frango grelhado familiar',store:'Cantinho da Grelha',category:'Restaurante',price:6500,rating:4.7,eta:30,stock:'Disponível',icon:'🍗'},
+  {id:3,name:'Óleo alimentar 5 L',store:'Mercado Fresco',category:'Supermercado',price:7200,rating:4.5,eta:35,stock:'Poucas unidades',icon:'🫒'},
+  {id:4,name:'Kit de higiene',store:'Farmácia Central',category:'Farmácia',price:4900,rating:4.9,eta:25,stock:'Disponível',icon:'🧴'},
+  {id:5,name:'Auscultadores Bluetooth',store:'Tech Point',category:'Eletrónica',price:14500,rating:4.4,eta:50,stock:'Disponível',icon:'🎧'},
+  {id:6,name:'Sumo natural 1 L',store:'Cantinho da Grelha',category:'Restaurante',price:1800,rating:4.6,eta:30,stock:'Disponível',icon:'🥤'},
+];
+const initialTx:Tx[] = [
+  {id:'TX-901',title:'Entrega BG-2048',detail:'Ganho de entrega',amount:2500,date:'Hoje, 12:42',kind:'in'},
+  {id:'TX-900',title:'Comissão de referência',detail:'Loja Mercado Fresco',amount:1000,date:'Hoje, 11:10',kind:'pending'},
+  {id:'TX-899',title:'Levantamento',detail:'Transferência solicitada',amount:-5000,date:'Ontem, 16:20',kind:'out'},
+  {id:'TX-898',title:'Entrega BG-2039',detail:'Ganho de entrega',amount:2200,date:'Ontem, 14:05',kind:'in'},
+];
+const navItems:{id:Section;label:string;icon:typeof LayoutDashboard;roles:Role[]}[] = [
+  {id:'inicio',label:'Visão geral',icon:LayoutDashboard,roles:['cliente','entregador','vendedor','admin','afiliado']},
+  {id:'assistente',label:'Assistente BEGA AI',icon:Bot,roles:['cliente','entregador','vendedor','admin','afiliado']},
+  {id:'pedidos',label:'Encomendas',icon:ShoppingBag,roles:['cliente','vendedor','admin']},
+  {id:'entregas',label:'Entregas e missões',icon:Truck,roles:['entregador','admin','vendedor']},
+  {id:'mapa',label:'Mapa operacional',icon:MapPin,roles:['cliente','entregador','vendedor','admin']},
+  {id:'lojas',label:'Lojas e catálogo',icon:Store,roles:['cliente','vendedor','admin','afiliado']},
+  {id:'comunicacao',label:'Comunicação',icon:MessageCircle,roles:['cliente','entregador','vendedor','admin']},
+  {id:'carteira',label:'Carteira digital',icon:Wallet,roles:['cliente','entregador','vendedor','admin','afiliado']},
+  {id:'relatorios',label:'Relatórios',icon:Activity,roles:['entregador','vendedor','admin','afiliado']},
+  {id:'parceiros',label:'Parceiros e afiliação',icon:Users,roles:['vendedor','admin','afiliado']},
+  {id:'apoio',label:'Ajuda e incidentes',icon:Headphones,roles:['cliente','entregador','vendedor','admin','afiliado']},
+  {id:'definicoes',label:'Definições',icon:Settings,roles:['cliente','entregador','vendedor','admin','afiliado']},
+];
+const roleNames:Record<Role,string> = {cliente:'Cliente',entregador:'Entregador',vendedor:'Comerciante',admin:'Administrador',afiliado:'Afiliado'};
+const statusFlow:Status[] = ['Recebido','Confirmado','Em preparação','Pronto para recolha','A caminho','Entregue'];
 
 export default function App() {
-  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => detectAdminRoute());
-  const [state, setState] = useState<GameStoreState>(() => loadGameState());
-  const [authReady, setAuthReady] = useState<boolean>(false);
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [authBusy, setAuthBusy] = useState<boolean>(false);
-
-  const [cart, setCart] = useState<CartEntry[]>([]);
-  const [activePanel, setActivePanel] = useState<PanelMode>(null);
-  const [activeShopId, setActiveShopId] = useState<ShopId | null>(null);
-  const [nearShopId, setNearShopId] = useState<ShopId | null>(null);
-  const [dockCollapsed, setDockCollapsed] = useState(false);
-  const [muted, setMuted] = useState(isAudioMuted());
-  const [pendingDelivery, setPendingDelivery] = useState<ActiveDeliveryEvent | null>(null);
-  const [webglError, setWebglError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-  const [activeMission, setActiveMission] = useState<ActiveMission | null>(null);
-  const [rewardBanner, setRewardBanner] = useState<MissionRewardBanner | null>(null);
-  const [telemetry, setTelemetry] = useState<WorldTelemetry>({
-    playerX: 0,
-    playerZ: 6.2,
-    playerYaw: Math.PI,
-    motoVisible: false,
-    motoX: 0,
-    motoZ: 0,
-    nearDestinationId: null,
-  });
-  const [mpStatus, setMpStatus] = useState<'connecting' | 'online' | 'reconnecting' | 'offline'>('connecting');
-  const [mpRoomId, setMpRoomId] = useState<RoomId>('praca-01');
-  const [mpSelfId, setMpSelfId] = useState<string | null>(null);
-  const [mpRooms, setMpRooms] = useState<RoomSummary[]>([
-    { id: 'praca-01', name: 'Praça Central 01', capacity: 50, count: 1 },
-    { id: 'praca-02', name: 'Praça Central 02', capacity: 50, count: 0 },
-    { id: 'comercial-01', name: 'Zona Comercial 01', capacity: 50, count: 0 },
+  const [role,setRole] = useState<Role>('cliente');
+  const [section,setSection] = useState<Section>('inicio');
+  const [orders,setOrders] = useState<Order[]>(initialOrders);
+  const [tx,setTx] = useState<Tx[]>(initialTx);
+  const [query,setQuery] = useState('');
+  const [aiQuery,setAiQuery] = useState('');
+  const [aiAnswer,setAiAnswer] = useState('');
+  const [cart,setCart] = useState<number[]>([]);
+  const [filter,setFilter] = useState('Todos');
+  const [noticeOpen,setNoticeOpen] = useState(false);
+  const [notices,setNotices] = useState<Notice[]>([
+    {id:1,title:'Pedido em deslocação',body:'A encomenda BG-2048 está a caminho.',time:'Há 4 min',unread:true},
+    {id:2,title:'Nova oportunidade',body:'Há uma missão disponível na zona Talatona.',time:'Há 18 min',unread:true},
+    {id:3,title:'Resumo semanal',body:'O relatório da semana está disponível.',time:'Ontem',unread:false},
   ]);
-  const [mpPlayers, setMpPlayers] = useState<RemotePlayerSnapshot[]>([]);
-  const [mpMissions, setMpMissions] = useState<SharedContestedMission[]>([]);
-  const [mpFeed, setMpFeed] = useState<PlazaFeedEvent[]>([]);
-
-  const mpClientRef = useRef<MultiplayerClient | null>(null);
-  const mpPlayersRef = useRef<RemotePlayerSnapshot[]>([]);
-  const serverClaimedMissionIdRef = useRef<string | null>(null);
-
-  const canvasMountRef = useRef<HTMLDivElement | null>(null);
-  const worldRef = useRef<VoxelWorldController | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-  const profileDebounceRef = useRef<number | null>(null);
-  const cloudItemIdsRef = useRef<Set<string>>(new Set());
-  const orderDocMapRef = useRef<Map<string, string>>(new Map());
-  const stateRef = useRef<GameStoreState>(state);
-  stateRef.current = state;
-  const activeMissionRef = useRef<ActiveMission | null>(activeMission);
-  activeMissionRef.current = activeMission;
-  const rewardTimerRef = useRef<number | null>(null);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
-  }, []);
-
-  const updateState = useCallback((updater: (prev: GameStoreState) => GameStoreState) => {
-    setState((prev) => {
-      const next = updater(prev);
-      saveGameState(next);
-      return next;
-    });
-  }, []);
-
-  const applyRewardOutcome = useCallback(
-    (missionId: string, title: string, rewardKz: number, rewardXp: number, rewardCoins: number) => {
-      playSaleSound();
-      const prevLevelInfo = getLevelInfo(stateRef.current.profile.xp ?? 0);
-      const nextXp = (stateRef.current.profile.xp ?? 0) + rewardXp;
-      const nextLevelInfo = getLevelInfo(nextXp);
-      const nextWallet = stateRef.current.profile.walletKz + rewardKz;
-      const nextCoins = stateRef.current.profile.begaCoins + rewardCoins;
-      const nextDeliveries = stateRef.current.profile.deliveriesDone + 1;
-      const nextMissions = (stateRef.current.profile.missionsDone ?? 0) + 1;
-
-      updateState((prev) => ({
-        ...prev,
-        profile: {
-          ...prev.profile,
-          walletKz: nextWallet,
-          begaCoins: nextCoins,
-          deliveriesDone: nextDeliveries,
-          xp: nextXp,
-          level: nextLevelInfo.level,
-          missionsDone: nextMissions,
-        },
-      }));
-
-      const currentUser = auth.currentUser;
-      if (currentUser) {
-        void updateUserCounters(currentUser.uid, {
-          walletKz: nextWallet,
-          begaCoins: nextCoins,
-          deliveriesDone: nextDeliveries,
-          xp: nextXp,
-          level: nextLevelInfo.level,
-          missionsDone: nextMissions,
-        }).catch(() => {});
-      }
-
-      const leveledUpTo = nextLevelInfo.level > prevLevelInfo.level ? nextLevelInfo.level : null;
-      emitGameEvent('mission:completed', { missionId, rewardKz, rewardXp, rewardCoins });
-      emitGameEvent('xp:gained', { amount: rewardXp, totalXp: nextXp, reason: title });
-      if (leveledUpTo !== null) {
-        emitGameEvent('level:up', {
-          previousLevel: prevLevelInfo.level,
-          newLevel: nextLevelInfo.level,
-          title: nextLevelInfo.title,
-        });
-      }
-
-      setRewardBanner({
-        id: missionId,
-        rewardKz,
-        rewardXp,
-        rewardCoins,
-        leveledUpTo,
-        levelTitle: nextLevelInfo.title,
-      });
-      if (rewardTimerRef.current) window.clearTimeout(rewardTimerRef.current);
-      rewardTimerRef.current = window.setTimeout(() => setRewardBanner(null), 5000);
-
-      serverClaimedMissionIdRef.current = null;
-      setActiveMission(null);
-    },
-    [updateState]
-  );
-
-  // Connect real WebSocket multiplayer client when inside the 3D plaza route
-  useEffect(() => {
-    if (isAdminRoute) return;
-    const p = stateRef.current.profile;
-    const client = new MultiplayerClient(
-      {
-        roomId: 'praca-01',
-        name: p.name,
-        role: p.role,
-        shirtColor: p.shirtColor,
-        hatColor: p.hatColor,
-        level: p.level ?? 1,
-        x: 0,
-        z: 6.2,
-        yaw: Math.PI,
-        carrying: false,
-        status: 'explorar',
-      },
-      {
-        onStatusChange: setMpStatus,
-        onWorldInit: (data) => {
-          setMpSelfId(data.selfId);
-          setMpRoomId(data.roomId);
-          setMpRooms(data.rooms);
-          setMpMissions(data.missions);
-          setMpFeed(data.feed);
-        },
-        onPlayersChange: (players) => {
-          mpPlayersRef.current = players;
-          setMpPlayers(players);
-          worldRef.current?.setRemotePlayers(players);
-        },
-        onRoomCounts: setMpRooms,
-        onMissionsSync: setMpMissions,
-        onMissionClaimOk: (mission) => {
-          playPopSound();
-          serverClaimedMissionIdRef.current = mission.id;
-          const accepted = createActiveMissionFromOffer(mission);
-          setActiveMission(accepted);
-          setRewardBanner(null);
-          showToast(`Missão reservada! Recolha em ${mission.shopName}.`);
-        },
-        onMissionClaimRejected: (_id, reason) => {
-          showToast(reason);
-        },
-        onMissionRewardConfirmed: (reward) => {
-          const m = activeMissionRef.current;
-          applyRewardOutcome(
-            reward.missionId,
-            m?.title ?? 'Entrega online',
-            reward.rewardKz,
-            reward.rewardXp,
-            reward.rewardCoins
-          );
-        },
-        onFeedEvent: (ev) => {
-          setMpFeed((prev) => [...prev.slice(-19), ev]);
-        },
-        onError: (msg) => showToast(msg),
-      }
-    );
-    mpClientRef.current = client;
-
-    return () => {
-      client.dispose();
-      mpClientRef.current = null;
-      worldRef.current?.setRemotePlayers([]);
-    };
-  }, [isAdminRoute, applyRewardOutcome, showToast]);
-
-  // Broadcast player profile changes (name, role, colors, level) to the room
-  useEffect(() => {
-    mpClientRef.current?.sendProfile({
-      name: state.profile.name,
-      role: state.profile.role,
-      shirtColor: state.profile.shirtColor,
-      hatColor: state.profile.hatColor,
-      level: state.profile.level ?? 1,
-    });
-  }, [
-    state.profile.name,
-    state.profile.role,
-    state.profile.shirtColor,
-    state.profile.hatColor,
-    state.profile.level,
-  ]);
-
-  // Auth readiness gate
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setAuthUser(user);
-      setAuthReady(true);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  // Load user-isolated cloud data when signed in
-  useEffect(() => {
-    if (!authReady || !authUser || isAdminRoute) return;
-    let cancelled = false;
-    const uid = authUser.uid;
-
-    Promise.all([
-      ensureUserProfile(authUser),
-      loadUserSignals(uid),
-      loadPlayerOrders(uid),
-      loadPlayerVisibleItems(uid),
-      loadGlobalConfigs(),
-    ])
-      .then(([profile, signals, orders, items, configs]) => {
-        if (cancelled) return;
-        cloudItemIdsRef.current = new Set(items.map((i) => i.id));
-        const docMap = new Map<string, string>();
-        orders.forEach((o) => {
-          if (o.docId) docMap.set(o.id, o.docId);
-        });
-        orderDocMapRef.current = docMap;
-
-        updateState((prev) => ({
-          ...prev,
-          profile,
-          signals,
-          orders,
-          items: items.length > 0 ? items : prev.items,
-          worldSettings: configs.worldSettings,
-          algoConfig: configs.algoConfig,
-          dockerContainers: configs.dockerContainers,
-        }));
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.error('Erro ao sincronizar O Bega com Firestore:', err);
-        showToast('Ligação à nuvem instável — a usar cache local.');
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, authUser, isAdminRoute, updateState, showToast]);
-
-  // Live sync listeners (strictly gated on authReady && uid, compact docs only)
-  useEffect(() => {
-    if (!authReady || !authUser || isAdminRoute) return;
-    const uid = authUser.uid;
-
-    const unsubWorld = onSnapshot(
-      doc(db, 'config', 'world'),
-      (snap) => {
-        if (!snap.exists()) return;
-        const d = snap.data();
-        updateState((prev) => ({
-          ...prev,
-          worldSettings: {
-            adminDomainLabel: String(d.adminDomainLabel ?? prev.worldSettings.adminDomainLabel),
-            welcomeBanner: String(d.welcomeBanner ?? prev.worldSettings.welcomeBanner),
-            lighting:
-              d.lighting === 'por-do-sol' || d.lighting === 'noite' ? d.lighting : 'dia',
-            worldSeed: String(d.worldSeed ?? prev.worldSettings.worldSeed),
-          },
-        }));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, 'config/world');
-      }
-    );
-
-    const unsubAlgo = onSnapshot(
-      doc(db, 'config', 'algo'),
-      (snap) => {
-        if (!snap.exists()) return;
-        const d = snap.data();
-        updateState((prev) => ({
-          ...prev,
-          algoConfig: {
-            searchWeight: Math.max(1, Math.min(10, Number(d.searchWeight) || 3)),
-            saleWeight: Math.max(1, Math.min(10, Number(d.saleWeight) || 4)),
-            purchaseWeight: Math.max(1, Math.min(10, Number(d.purchaseWeight) || 2)),
-            autoDispatchEnabled: d.autoDispatchEnabled !== false,
-          },
-        }));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, 'config/algo');
-      }
-    );
-
-    const unsubDocker = onSnapshot(
-      doc(db, 'config', 'docker'),
-      (snap) => {
-        if (!snap.exists()) return;
-        const nextContainers = sanitizeDockerContainers(snap.data().containers);
-        updateState((prev) => ({
-          ...prev,
-          dockerContainers: nextContainers,
-        }));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, 'config/docker');
-      }
-    );
-
-    const unsubProfile = onSnapshot(
-      doc(db, 'users', uid),
-      (snap) => {
-        if (!snap.exists()) return;
-        const d = snap.data();
-        const nextWallet = Number(d.walletKz);
-        const nextCoins = Number(d.begaCoins);
-        const nextXp = Number(d.xp);
-        const nextLevel = Number(d.level);
-        const nextMissions = Number(d.missionsDone);
-        updateState((prev) => ({
-          ...prev,
-          profile: {
-            ...prev.profile,
-            walletKz: Number.isFinite(nextWallet) ? Math.max(0, nextWallet) : prev.profile.walletKz,
-            begaCoins: Number.isFinite(nextCoins) ? Math.max(0, nextCoins) : prev.profile.begaCoins,
-            xp: Number.isFinite(nextXp) ? Math.max(0, nextXp) : prev.profile.xp,
-            level: Number.isFinite(nextLevel) ? Math.max(1, nextLevel) : prev.profile.level,
-            missionsDone: Number.isFinite(nextMissions) ? Math.max(0, nextMissions) : prev.profile.missionsDone,
-            role:
-              d.role === 'estafeta' || d.role === 'vendedor' || d.role === 'construtor'
-                ? d.role
-                : 'cliente',
-          },
-        }));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}`);
-      }
-    );
-
-    return () => {
-      unsubWorld();
-      unsubAlgo();
-      unsubDocker();
-      unsubProfile();
-    };
-  }, [authReady, authUser, isAdminRoute, updateState]);
-
-  const handleSignIn = useCallback(async () => {
-    setAuthBusy(true);
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      showToast(`Bem-vindo, ${cred.user.displayName ?? cred.user.email ?? 'Jogador'}!`);
-    } catch (err) {
-      console.error('Erro no login Google:', err);
-      showToast('Não foi possível iniciar sessão com Google.');
-    } finally {
-      setAuthBusy(false);
-    }
-  }, [showToast]);
-
-  const handleSignOut = useCallback(async () => {
-    setAuthBusy(true);
-    try {
-      await signOut(auth);
-      cloudItemIdsRef.current.clear();
-      orderDocMapRef.current.clear();
-      showToast('Sessão terminada.');
-    } catch (err) {
-      console.error('Erro ao terminar sessão:', err);
-    } finally {
-      setAuthBusy(false);
-    }
-  }, [showToast]);
-
-  // Cross-tab local fallback sync & route listeners
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY && !authUser) {
-        setState(loadGameState());
-      }
-    };
-    const onHashOrPop = () => {
-      setIsAdminRoute(detectAdminRoute());
-    };
-    window.addEventListener('storage', onStorage);
-    window.addEventListener('hashchange', onHashOrPop);
-    window.addEventListener('popstate', onHashOrPop);
-    return () => {
-      window.removeEventListener('storage', onStorage);
-      window.removeEventListener('hashchange', onHashOrPop);
-      window.removeEventListener('popstate', onHashOrPop);
-    };
-  }, [authUser]);
-
-  // Keyboard shortcuts
-  useEffect(() => {
-    if (isAdminRoute) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-      if (e.code === 'KeyH') setDockCollapsed((prev) => !prev);
-      if (e.code === 'Escape') setActivePanel(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isAdminRoute]);
-
-  const recs = useMemo(() => computeRecommendations(state), [state]);
-
-  const missionTarget = useMemo<{ x: number; z: number; mode: 'pickup' | 'dropoff' } | null>(() => {
-    if (!activeMission || activeMission.deliveredToCustomer) return null;
-    if (!activeMission.packagePickedUp) {
-      const shop = SHOPS.find((s) => s.id === activeMission.shopId) ?? SHOPS[0];
-      return { x: shop.x, z: shop.z, mode: 'pickup' };
-    }
-    const dest = getDestinationById(activeMission.destinationId);
-    return { x: dest.x, z: dest.z, mode: 'dropoff' };
-  }, [activeMission]);
-
-  const isCarryingPackage = Boolean(activeMission?.packagePickedUp && !activeMission?.deliveredToCustomer);
-
-  // Lazy-load Three.js 3D voxel world once when in player route
-  useEffect(() => {
-    if (isAdminRoute) return;
-    const container = canvasMountRef.current;
-    if (!container) return;
-
-    let cancelled = false;
-    let controller: VoxelWorldController | null = null;
-    setWebglError(null);
-
-    import('./game/voxelWorld')
-      .then(({ mountVoxelWorld }) => {
-        if (cancelled) return;
-        controller = mountVoxelWorld(
-          container,
-          {
-            role: state.profile.role,
-            shirtColor: state.profile.shirtColor,
-            hatColor: state.profile.hatColor,
-            topShopId: recs.topShop.shopId,
-            lighting: state.worldSettings.lighting,
-            pendingDelivery,
-            playerItemCount: state.items.filter((i) => i.isPlayerItem).length,
-            missionTarget,
-            isCarryingPackage,
-          },
-          {
-            onSelectShop: (shopId) => {
-              playPopSound();
-              setActiveShopId(shopId);
-              setActivePanel('shop');
-            },
-            onNearShopChange: (shopId) => {
-              setNearShopId(shopId);
-            },
-            onNearDestinationChange: (destinationId) => {
-              const m = activeMissionRef.current;
-              if (
-                m &&
-                m.packagePickedUp &&
-                !m.deliveredToCustomer &&
-                m.step === 'deslocacao' &&
-                m.destinationId === destinationId
-              ) {
-                setActiveMission((prev) =>
-                  prev && prev.step === 'deslocacao' ? { ...prev, step: 'entregar' } : prev
-                );
-                emitGameEvent('mission:step', { missionId: m.id, step: 'entregar' });
-              }
-            },
-            onSelectDestination: (destinationId) => {
-              const m = activeMissionRef.current;
-              if (m && m.packagePickedUp && !m.deliveredToCustomer && m.destinationId === destinationId) {
-                playDeliveryHorn();
-                setActiveMission((prev) =>
-                  prev ? { ...prev, deliveredToCustomer: true, step: 'recompensa' } : prev
-                );
-                emitGameEvent('mission:step', { missionId: m.id, step: 'recompensa' });
-                showToast('Encomenda entregue! Receba a sua recompensa.');
-              }
-            },
-            onTelemetry: (nextTel) => {
-              setTelemetry(nextTel);
-              const carryingNow = Boolean(
-                activeMissionRef.current?.packagePickedUp &&
-                  !activeMissionRef.current?.deliveredToCustomer
-              );
-              mpClientRef.current?.sendMove(
-                nextTel.playerX,
-                nextTel.playerZ,
-                nextTel.playerYaw,
-                carryingNow,
-                carryingNow ? 'entregar' : 'explorar'
-              );
-              emitGameEvent('player:moved', {
-                x: nextTel.playerX,
-                z: nextTel.playerZ,
-                yaw: nextTel.playerYaw,
-                role: stateRef.current.profile.role,
-                carrying: carryingNow,
-              });
-            },
-            onDeliveryArrived: (event) => {
-              playDeliveryHorn();
-              showToast(
-                event.isAutoDrop
-                  ? `Entrega inteligente chegou: ${event.label}`
-                  : `A sua encomenda chegou: ${event.label}`
-              );
-              const nextDeliveries = stateRef.current.profile.deliveriesDone + 1;
-              updateState((prev) => ({
-                ...prev,
-                orders: prev.orders.map((o) =>
-                  o.id === event.id ? { ...o, status: 'entregue' } : o
-                ),
-                profile: {
-                  ...prev.profile,
-                  deliveriesDone: nextDeliveries,
-                },
-              }));
-
-              const currentUser = auth.currentUser;
-              if (currentUser) {
-                const docId = orderDocMapRef.current.get(event.id);
-                if (docId) {
-                  void markOrderDelivered(docId).catch(() => {});
-                }
-                void updateUserCounters(currentUser.uid, { deliveriesDone: nextDeliveries }).catch(
-                  () => {}
-                );
-              }
-            },
-          }
-        );
-        worldRef.current = controller;
-        if (mpPlayersRef.current.length > 0) {
-          controller.setRemotePlayers(mpPlayersRef.current);
-        }
-        if (mpPlayersRef.current.length > 0) {
-          controller.setRemotePlayers(mpPlayersRef.current);
-        }
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.error('Erro ao iniciar mundo 3D O Bega:', err);
-        setWebglError(err instanceof Error ? err.message : 'WebGL indisponível neste dispositivo');
-      });
-
-    return () => {
-      cancelled = true;
-      controller?.dispose();
-      worldRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdminRoute]);
-
-  // Sync mutable React state into live Three.js scene
-  useEffect(() => {
-    worldRef.current?.syncState({
-      role: state.profile.role,
-      shirtColor: state.profile.shirtColor,
-      hatColor: state.profile.hatColor,
-      topShopId: recs.topShop.shopId,
-      lighting: state.worldSettings.lighting,
-      pendingDelivery,
-      playerItemCount: state.items.filter((i) => i.isPlayerItem).length,
-      missionTarget,
-      isCarryingPackage,
-    });
-  }, [
-    state.profile.role,
-    state.profile.shirtColor,
-    state.profile.hatColor,
-    state.worldSettings.lighting,
-    state.items,
-    recs.topShop.shopId,
-    pendingDelivery,
-    missionTarget,
-    isCarryingPackage,
-  ]);
-
-  const handleOpenPanel = (panel: PanelMode, shopId?: ShopId) => {
-    playPopSound();
-    if (shopId) setActiveShopId(shopId);
-    setActivePanel(panel);
-  };
-
-  const handleAddToCart = (itemId: string) => {
-    playPopSound();
-    setCart((prev) => {
-      const idx = prev.findIndex((x) => x.itemId === itemId);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
-        return next;
-      }
-      return [...prev, { itemId, quantity: 1 }];
-    });
-    const item = state.items.find((i) => i.id === itemId);
-    if (item) showToast(`${item.name} adicionado ao cesto`);
-  };
-
-  const handleUpdateCartQty = (itemId: string, delta: number) => {
-    setCart((prev) =>
-      prev
-        .map((c) => (c.itemId === itemId ? { ...c, quantity: c.quantity + delta } : c))
-        .filter((c) => c.quantity > 0)
-    );
-  };
-
-  const dispatchOrder = (
-    orderItems: { itemId: string; name: string; price: number; quantity: number; shopId: ShopId }[],
-    isAutoDrop = false
-  ) => {
-    const total = orderItems.reduce((s, x) => s + x.price * x.quantity, 0);
-    if (state.profile.walletKz < total && !isAutoDrop) {
-      showToast('Saldo insuficiente na carteira. Venda na sua banca para ganhar Kz!');
-      return;
-    }
-
-    const primaryShop = orderItems[0]?.shopId ?? 'burger';
-    const orderId = `BG-${1001 + state.orders.length}`;
-    const coinsBonus = Math.floor(total / 1000) * (state.profile.role === 'cliente' ? 6 : 4);
-    const nextWallet = isAutoDrop ? state.profile.walletKz : Math.max(0, state.profile.walletKz - total);
-    const nextCoins = state.profile.begaCoins + coinsBonus;
-    const nextBought = state.profile.itemsBought + orderItems.reduce((s, x) => s + x.quantity, 0);
-
-    const newOrder: GameOrder = {
-      id: orderId,
-      buyerUid: authUser?.uid,
-      createdAt: new Date().toISOString(),
-      items: orderItems,
-      total: isAutoDrop ? 0 : total,
-      shopId: primaryShop,
-      status: 'a-caminho',
-      buyerName: state.profile.name,
-      isAutoDrop,
-    };
-
-    updateState((prev) => ({
-      ...prev,
-      orders: [newOrder, ...prev.orders],
-      profile: {
-        ...prev.profile,
-        walletKz: nextWallet,
-        begaCoins: nextCoins,
-        itemsBought: nextBought,
-      },
-      items: prev.items.map((item) => {
-        const ordered = orderItems.find((o) => o.itemId === item.id);
-        return ordered ? { ...item, salesCount: item.salesCount + ordered.quantity } : item;
-      }),
-      signals: [
-        ...prev.signals,
-        ...orderItems.map((o) => ({
-          term: o.name,
-          source: 'compra' as const,
-          shopId: o.shopId,
-          timestamp: new Date().toISOString(),
-        })),
-      ],
-    }));
-
-    if (authUser) {
-      void createCloudOrder(
-        authUser.uid,
-        state.profile.name,
-        orderId,
-        orderItems,
-        isAutoDrop ? 0 : total,
-        primaryShop,
-        isAutoDrop
-      )
-        .then((saved) => {
-          if (saved.docId) orderDocMapRef.current.set(orderId, saved.docId);
-        })
-        .catch(() => {});
-
-      void updateUserCounters(authUser.uid, {
-        walletKz: nextWallet,
-        begaCoins: nextCoins,
-        itemsBought: nextBought,
-      }).catch(() => {});
-
-      orderItems.forEach((o) => {
-        if (cloudItemIdsRef.current.has(o.itemId)) {
-          void incrementItemMetrics(o.itemId, o.quantity, 0).catch(() => {});
-        }
-        void recordUserSignal(authUser.uid, {
-          term: o.name,
-          source: 'compra',
-          shopId: o.shopId,
-        }).catch(() => {});
-      });
-    }
-
-    if (!isAutoDrop && orderItems.length > 0) {
-      const leadItem = orderItems[0];
-      const fullItem = state.items.find((i) => i.id === leadItem.itemId);
-      const itemLabel =
-        orderItems.length > 1
-          ? `${leadItem.name} (+${orderItems.length - 1})`
-          : leadItem.name;
-      mpClientRef.current?.publishOrder({
-        orderId,
-        shopId: primaryShop,
-        itemName: itemLabel,
-        itemCategory: fullItem?.category ?? 'Encomenda',
-      });
-    }
-
-    playBuySound();
-    setPendingDelivery({
-      id: orderId,
-      shopId: primaryShop,
-      label: orderItems[0]?.name ?? 'Pedido O Bega',
-      isAutoDrop,
-      startedAt: Date.now(),
-    });
-    setActivePanel(null);
-    showToast(
-      isAutoDrop
-        ? `Algoritmo despachou a moto com "${orderItems[0]?.name}"!`
-        : `Pedido ${orderId} publicado como missão real na praça!`
-    );
-  };
-
-  const handleCheckout = () => {
-    const orderItems = cart
-      .map((entry) => {
-        const itm = state.items.find((i) => i.id === entry.itemId);
-        if (!itm) return null;
-        return {
-          itemId: itm.id,
-          name: itm.name,
-          price: itm.price,
-          quantity: entry.quantity,
-          shopId: itm.shopId,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x));
-    if (orderItems.length === 0) return;
-    setCart([]);
-    dispatchOrder(orderItems, false);
-  };
-
-  const handleSearchSignal = (term: string) => {
-    const matchedShop = inferShopFromTerm(term, state.items);
-    const matchingItems = state.items.filter(
-      (item) =>
-        item.name.toLowerCase().includes(term.toLowerCase()) ||
-        item.keywords.some((k) => term.toLowerCase().includes(k.toLowerCase()))
-    );
-
-    updateState((prev) => ({
-      ...prev,
-      signals: [
-        ...prev.signals,
-        {
-          term,
-          source: 'pesquisa',
-          shopId: matchedShop,
-          timestamp: new Date().toISOString(),
-        },
-      ],
-      items: prev.items.map((item) =>
-        matchingItems.some((m) => m.id === item.id)
-          ? { ...item, searchHits: item.searchHits + 1 }
-          : item
-      ),
-    }));
-
-    if (authUser) {
-      void recordUserSignal(authUser.uid, {
-        term,
-        source: 'pesquisa',
-        shopId: matchedShop,
-      }).catch(() => {});
-      matchingItems.slice(0, 3).forEach((m) => {
-        if (cloudItemIdsRef.current.has(m.id)) {
-          void incrementItemMetrics(m.id, 0, 1).catch(() => {});
-        }
-      });
-    }
-
-    showToast(`Algoritmo aprendeu interesse em "${term}"`);
-
-    if (state.algoConfig.autoDispatchEnabled && matchedShop) {
-      const recentMatches = state.signals.filter(
-        (s) => s.source === 'pesquisa' && s.term.toLowerCase().includes(term.toLowerCase())
-      ).length;
-      if (recentMatches >= 1) {
-        const matchedItem = state.items.find((i) => i.shopId === matchedShop && i.inStock);
-        if (matchedItem && !pendingDelivery) {
-          showToast(`Farol dourado movido para ${matchedItem.name}! Abra "Algoritmo" para receber.`);
-        }
-      }
-    }
-  };
-
-  const handleCreatePlayerItem = async (payload: {
-    name: string;
-    price: number;
-    category: string;
-    description: string;
-    keywords: string;
-    color: string;
-  }) => {
-    let createdItem: GameItem;
-    if (authUser) {
-      try {
-        createdItem = await createPlayerStallItem(authUser.uid, state.profile.name, payload);
-        cloudItemIdsRef.current.add(createdItem.id);
-        void recordUserSignal(authUser.uid, {
-          term: createdItem.name,
-          source: 'venda',
-          shopId: 'banca',
-        }).catch(() => {});
-      } catch (err) {
-        console.error('Erro ao publicar item na banca:', err);
-        showToast('Erro ao publicar na nuvem. Verifique a sua conta.');
-        return;
-      }
-    } else {
-      createdItem = {
-        id: `plr-${Date.now()}`,
-        name: payload.name,
-        shopId: 'banca',
-        category: payload.category,
-        price: payload.price,
-        description: payload.description,
-        keywords: payload.keywords
-          .split(',')
-          .map((k) => k.trim())
-          .filter(Boolean),
-        color: payload.color,
-        sellerName: state.profile.name,
-        isPlayerItem: true,
-        inStock: true,
-        salesCount: 0,
-        searchHits: 0,
-      };
-    }
-
-    updateState((prev) => ({
-      ...prev,
-      items: [createdItem, ...prev.items],
-      signals: [
-        ...prev.signals,
-        {
-          term: createdItem.name,
-          source: 'venda',
-          shopId: 'banca',
-          timestamp: new Date().toISOString(),
-        },
-      ],
-    }));
-    playSaleSound();
-    showToast(`"${createdItem.name}" já está à venda na Sua Banca!`);
-  };
-
-  const handleSimulateNpcSale = (itemId: string) => {
-    const item = state.items.find((i) => i.id === itemId);
-    if (!item) return;
-    const bonusMult = state.profile.role === 'vendedor' ? 1.25 : 1;
-    const payout = Math.round(item.price * bonusMult);
-    const nextWallet = state.profile.walletKz + payout;
-    const nextCoins = state.profile.begaCoins + 15;
-    const nextSold = state.profile.itemsSold + 1;
-
-    updateState((prev) => ({
-      ...prev,
-      profile: {
-        ...prev.profile,
-        walletKz: nextWallet,
-        begaCoins: nextCoins,
-        itemsSold: nextSold,
-      },
-      items: prev.items.map((x) =>
-        x.id === itemId ? { ...x, salesCount: x.salesCount + 1 } : x
-      ),
-      signals: [
-        ...prev.signals,
-        {
-          term: item.name,
-          source: 'venda',
-          shopId: 'banca',
-          timestamp: new Date().toISOString(),
-        },
-      ],
-    }));
-
-    if (authUser) {
-      void updateUserCounters(authUser.uid, {
-        walletKz: nextWallet,
-        begaCoins: nextCoins,
-        itemsSold: nextSold,
-      }).catch(() => {});
-      if (cloudItemIdsRef.current.has(itemId)) {
-        void incrementItemMetrics(itemId, 1, 0).catch(() => {});
-      }
-      void recordUserSignal(authUser.uid, {
-        term: item.name,
-        source: 'venda',
-        shopId: 'banca',
-      }).catch(() => {});
-    }
-
-    playSaleSound();
-    showToast(`Venda realizada! +${payout.toLocaleString('pt-AO')} Kz e +15 Bega Coins`);
-  };
-
-  const handleDeletePlayerItem = (itemId: string) => {
-    updateState((prev) => ({
-      ...prev,
-      items: prev.items.filter((i) => i.id !== itemId),
-    }));
-    if (authUser && cloudItemIdsRef.current.has(itemId)) {
-      cloudItemIdsRef.current.delete(itemId);
-      void deleteCloudItem(itemId).catch(() => {});
-    }
-    showToast('Artigo removido da sua banca');
-  };
-
-  const handleUpdateProfile = (patch: {
-    name?: string;
-    role?: PlayerRole;
-    shirtColor?: string;
-    hatColor?: string;
-  }) => {
-    updateState((prev) => ({
-      ...prev,
-      profile: { ...prev.profile, ...patch },
-    }));
-    if (authUser) {
-      if (profileDebounceRef.current) window.clearTimeout(profileDebounceRef.current);
-      // Debounce name typing saves (>= 1s) to stay quota-friendly
-      const delay = patch.name !== undefined && Object.keys(patch).length === 1 ? 1000 : 120;
-      profileDebounceRef.current = window.setTimeout(() => {
-        void updateUserProfileFields(authUser.uid, patch).catch(() => {});
-      }, delay);
-    }
-  };
-
-
-
-  const handlePickupMission = () => {
-    if (!activeMission) return;
-    playBuySound();
-    setActiveMission({ ...activeMission, packagePickedUp: true, step: 'deslocacao' });
-    emitGameEvent('mission:step', { missionId: activeMission.id, step: 'deslocacao' });
-    showToast(`Pacote recolhido! Leve até ${activeMission.destinationName}.`);
-  };
-
-  const handleDeliverMission = () => {
-    if (!activeMission) return;
-    playDeliveryHorn();
-    setActiveMission({ ...activeMission, deliveredToCustomer: true, step: 'recompensa' });
-    emitGameEvent('mission:step', { missionId: activeMission.id, step: 'recompensa' });
-    showToast(`Entregue a ${activeMission.customerName}! Receba a recompensa.`);
-  };
-
-  const handleClaimMissionReward = () => {
-    if (!activeMission) return;
-    // Contested server-locked missions receive authoritative reward values from server
-    if (serverClaimedMissionIdRef.current === activeMission.id && mpClientRef.current) {
-      mpClientRef.current.completeMission(activeMission.id);
-      return;
-    }
-    applyRewardOutcome(
-      activeMission.id,
-      activeMission.title,
-      activeMission.rewardKz,
-      activeMission.rewardXp,
-      activeMission.rewardCoins
-    );
-  };
-
-  const handleCancelMission = () => {
-    if (!activeMission) return;
-    if (serverClaimedMissionIdRef.current === activeMission.id) {
-      mpClientRef.current?.releaseMission(activeMission.id);
-      serverClaimedMissionIdRef.current = null;
-    }
-    emitGameEvent('mission:cancelled', { missionId: activeMission.id });
-    setActiveMission(null);
-    showToast('Missão cancelada.');
-  };
-
-  const exitAdminToGame = () => {
-    if (window.location.pathname.startsWith('/admin')) {
-      window.history.pushState({}, '', '/');
-    } else {
-      window.location.hash = '';
-    }
-    setIsAdminRoute(false);
-  };
-
-  // COMPLETELY SEPARATE SERVER-PROTECTED ADMIN CONSOLE (lazy-loaded)
-  if (isAdminRoute) {
-    return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-[#0B0F17] text-slate-300 flex items-center justify-center p-4 text-sm">
-            A abrir consola administrativa...
-          </div>
-        }
-      >
-        <AdminPortal
-          authReady={authReady}
-          authUser={authUser}
-          authBusy={authBusy}
-          onSignIn={() => void handleSignIn()}
-          onSignOut={() => void handleSignOut()}
-          onExitToGame={exitAdminToGame}
-        />
-      </Suspense>
-    );
-  }
-
-  return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#8ECAE6] select-none">
-      {/* Dedicated isolated WebGL canvas container */}
-      <div ref={canvasMountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
-
-      {/* Interactive 2D fallback map if WebGL is unavailable on device */}
-      {webglError && (
-        <div className="fixed inset-0 z-10 bg-[#6DA34D] flex flex-col items-center justify-center p-6">
-          <div className="max-w-xl w-full bg-[#141413]/90 text-white rounded-2xl p-6 border border-white/15 space-y-4">
-            <div>
-              <h2 className="font-display text-xl font-bold">Mapa da Praça O Bega (Modo 2D)</h2>
-              <p className="text-xs text-white/75 mt-1">
-                O 3D WebGL não iniciou neste navegador ({webglError}). Pode explorar todas as lojas, vender na sua banca e usar o algoritmo normalmente abaixo.
-              </p>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {SHOPS.map((shop) => (
-                <button
-                  key={shop.id}
-                  type="button"
-                  onClick={() => handleOpenPanel('shop', shop.id)}
-                  className="p-4 rounded-xl text-left text-white font-semibold text-xs shadow-md cursor-pointer hover:brightness-110 transition-all"
-                  style={{ backgroundColor: shop.color }}
-                >
-                  <p className="font-display font-bold text-sm">{shop.name}</p>
-                  {recs.topShop.shopId === shop.id && (
-                    <p className="text-[10px] mt-1 text-amber-200">Destaque algoritmo</p>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      <GameHud
-        state={state}
-        cart={cart}
-        nearShopId={nearShopId}
-        topShop={recs.topShop}
-        shopRanking={recs.shopRanking}
-        recommendedItems={recs.recommendedItems}
-        topTerms={recs.topTerms}
-        muted={muted}
-        activePanel={activePanel}
-        activeShopId={activeShopId}
-        dockCollapsed={dockCollapsed}
-        authUser={
-          authUser
-            ? { uid: authUser.uid, displayName: authUser.displayName, email: authUser.email }
-            : null
-        }
-        authBusy={authBusy}
-        onSignIn={() => void handleSignIn()}
-        onSignOut={() => void handleSignOut()}
-        onToggleDock={() => setDockCollapsed((prev) => !prev)}
-        onToggleMute={() => {
-          const next = !muted;
-          setMuted(next);
-          setAudioMuted(next);
-        }}
-        onOpenPanel={handleOpenPanel}
-        onTeleportToShop={(shopId) => {
-          playPopSound();
-          worldRef.current?.teleportToShop(shopId);
-          setActiveShopId(shopId);
-        }}
-        onAddToCart={handleAddToCart}
-        onUpdateCartQty={handleUpdateCartQty}
-        onCheckout={handleCheckout}
-        onSearchSignal={handleSearchSignal}
-        onDispatchSmartDrop={(item) =>
-          dispatchOrder(
-            [
-              {
-                itemId: item.id,
-                name: item.name,
-                price: item.price,
-                quantity: 1,
-                shopId: item.shopId,
-              },
-            ],
-            true
-          )
-        }
-        onCreatePlayerItem={(payload) => void handleCreatePlayerItem(payload)}
-        onSimulateNpcSale={handleSimulateNpcSale}
-        onDeletePlayerItem={handleDeletePlayerItem}
-        onUpdateProfile={handleUpdateProfile}
-        onUpdateDockerContainers={(next: AlgoContainerNode[]) => {
-          updateState((prev) => ({ ...prev, dockerContainers: next }));
-          showToast('Docker virtual do algoritmo atualizada.');
-        }}
-        onVirtualMove={(dx, dz) => worldRef.current?.triggerVirtualMove(dx, dz)}
-        activeMission={activeMission}
-        telemetry={telemetry}
-        rewardBanner={rewardBanner}
-        onPickupMission={handlePickupMission}
-        onDeliverMission={handleDeliverMission}
-        onClaimMissionReward={handleClaimMissionReward}
-        onCancelMission={handleCancelMission}
-        onTeleportToDestination={(destId) => {
-          playPopSound();
-          worldRef.current?.teleportToDestination(destId);
-        }}
-        mpStatus={mpStatus}
-        mpRoomId={mpRoomId}
-        mpSelfId={mpSelfId}
-        mpRooms={mpRooms}
-        mpPlayers={mpPlayers}
-        mpMissions={mpMissions}
-        mpFeed={mpFeed}
-        onSwitchRoom={(roomId) => {
-          playPopSound();
-          serverClaimedMissionIdRef.current = null;
-          setActiveMission(null);
-          mpClientRef.current?.switchRoom(roomId);
-          showToast(`A mudar para ${mpRooms.find((r) => r.id === roomId)?.name ?? roomId}...`);
-        }}
-        onClaimSharedMission={(missionId) => {
-          mpClientRef.current?.claimMission(missionId);
-        }}
-      />
-
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-xl text-white text-xs font-semibold shadow-xl border border-white/15 whitespace-nowrap max-w-[92vw] truncate"
-          style={{ backgroundColor: 'rgba(20, 20, 19, 0.92)' }}
-        >
-          {toast}
-        </div>
-      )}
-    </div>
-  );
+  const [toast,setToast] = useState('');
+  const [user,setUser] = useState<User|null>(null);
+  const [authBusy,setAuthBusy] = useState(false);
+  const [mobileNav,setMobileNav] = useState(false);
+  const [showNewOrder,setShowNewOrder] = useState(false);
+  const [newOrderName,setNewOrderName] = useState('');
+  const [newOrderTotal,setNewOrderTotal] = useState('6500');
+  const [storeList,setStoreList] = useState(['Mercado Fresco Talatona','Cantinho da Grelha','Farmácia Central','Tech Point']);
+  const [walletAmount,setWalletAmount] = useState('5000');
+  const [walletAction,setWalletAction] = useState<'depositar'|'levantar'>('depositar');
+  const [showWalletAction,setShowWalletAction] = useState(false);
+  const [referrals,setReferrals] = useState(36);
+  const [copied,setCopied] = useState(false);
+  useEffect(()=>onAuthStateChanged(auth,setUser),[]);
+  useEffect(()=>{try{const raw=localStorage.getItem('obega-ops-demo-v1');if(raw){const d=JSON.parse(raw);if(Array.isArray(d.orders))setOrders(d.orders);if(Array.isArray(d.tx))setTx(d.tx);if(Array.isArray(d.stores))setStoreList(d.stores);}}catch{}},[]);
+  useEffect(()=>{try{localStorage.setItem('obega-ops-demo-v1',JSON.stringify({orders,tx,stores:storeList}));}catch{}},[orders,tx,storeList]);
+  useEffect(()=>{if(!toast)return;const t=window.setTimeout(()=>setToast(''),2800);return()=>window.clearTimeout(t)},[toast]);
+  const visibleNav = navItems.filter(n=>n.roles.includes(role));
+  const visibleOrders = useMemo(()=>orders.filter(o=>filter==='Todos'||o.status===filter),[orders,filter]);
+  const cartProducts = products.filter(p=>cart.includes(p.id));
+  const cartTotal = cartProducts.reduce((sum,p)=>sum+p.price,0);
+  const unread = notices.filter(n=>n.unread).length;
+  const currentTitle = navItems.find(n=>n.id===section)?.label ?? 'Visão geral';
+  function moveOrder(id:string) {setOrders(prev=>prev.map(o=>{if(o.id!==id)return o;const i=statusFlow.indexOf(o.status);return {...o,status:statusFlow[Math.min(i+1,statusFlow.length-1)]};}));setToast('Estado da encomenda atualizado no modo de demonstração.');}
+  function addOrder() {const total=Math.max(0,Number(newOrderTotal)||0);const order:Order={id:'BG-'+(2050+orders.length),customer:newOrderName.trim()||'Cliente de demonstração',store:storeList[0]||'Loja BEGA',items:'Pedido criado no painel',total,fee:1000,status:'Recebido',time:new Date().toLocaleTimeString('pt-AO',{hour:'2-digit',minute:'2-digit'}),zone:'Luanda',rider:'Por atribuir',channel:'BEGA'};setOrders(p=>[order,...p]);setShowNewOrder(false);setNewOrderName('');setToast('Encomenda de demonstração criada.');}
+  function askAI() {const q=aiQuery.trim();if(!q)return;const lower=q.toLowerCase();let answer='Posso ajudar a organizar esta tarefa. Para uma recomendação fiável, preciso de dados confirmados de lojas, preços, disponibilidade e taxas. No modo de demonstração, não consulto plataformas externas nem faço encomendas.';if(lower.includes('arroz'))answer='Encontrei no catálogo demonstrativo: Arroz agulha 25 kg — 18.000 Kz no Mercado Fresco. A taxa de entrega estimada é 1.500 Kz. Total ilustrativo: 19.500 Kz. Confirma disponibilidade com a loja antes de pagar.';else if(lower.includes('ganho')||lower.includes('relatório'))answer='Resumo demonstrativo: 12 entregas concluídas, 18.500 Kz em ganhos brutos e 4.200 Kz em despesas registadas. O ganho líquido estimado é 14.300 Kz. Estes valores não são dados reais da tua conta.';else if(lower.includes('rota')||lower.includes('entrega'))answer='Sugestão operacional: confirma primeiro a recolha, valida o contacto e a morada, e só depois inicia a deslocação. Para rotas reais, o BEGA precisará de integração com um serviço de mapas e localização autorizada.';setAiAnswer(answer);}
+  async function login(){setAuthBusy(true);try{await signInWithPopup(auth,googleProvider);setToast('Sessão iniciada com Google.');}catch{setToast('Não foi possível iniciar sessão. Verifica a configuração Firebase.');}finally{setAuthBusy(false)}}
+  async function logout(){setAuthBusy(true);try{await signOut(auth);setToast('Sessão terminada.');}catch{setToast('Não foi possível terminar sessão.');}finally{setAuthBusy(false)}}
+  function addWalletMovement(){const amount=Math.max(0,Number(walletAmount)||0);if(!amount){setToast('Introduz um valor válido.');return;}setTx(p=>[{id:'TX-'+Date.now(),title:walletAction==='depositar'?'Pedido de carregamento':'Pedido de levantamento',detail:'Registo local de demonstração — não movimenta dinheiro',amount:walletAction==='depositar'?amount:-amount,date:'Agora',kind:'pending'},...p]);setShowWalletAction(false);setToast('Pedido registado apenas nesta demonstração.');}
+  function copyReferral(){void navigator.clipboard?.writeText('BEGA-AGENTE-01');setCopied(true);setToast('Código de referência copiado.');window.setTimeout(()=>setCopied(false),1800);}
+  function openSection(s:Section){setSection(s);setMobileNav(false);}
+  function exportCsv(){const rows=[['ID','Cliente','Loja','Total Kz','Estado','Zona'],...orders.map(o=>[o.id,o.customer,o.store,String(o.total),o.status,o.zone])];const csv=rows.map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(';')).join('\n');const url=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='obega-relatorio-demo.csv';a.click();URL.revokeObjectURL(url);}
+  return <div className="obega-shell">
+    <aside className={'sidebar '+(mobileNav?'sidebar-open':'')}>
+      <div className="brand"><div className="brand-mark">B</div><div><b>O BEGA</b><small>Delivery Operations</small></div><button className="mobile-close" onClick={()=>setMobileNav(false)} aria-label="Fechar menu"><X size={18}/></button></div>
+      <div className="workspace-label">ESPAÇO DE TRABALHO</div>
+      <div className="role-select"><span className="role-avatar">{roleNames[role].slice(0,1)}</span><div><small>Perfil ativo</small><b>{roleNames[role]}</b></div><ChevronDown size={15}/><select aria-label="Mudar perfil" value={role} onChange={e=>{setRole(e.target.value as Role);setSection('inicio')}}>{Object.entries(roleNames).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
+      <nav className="side-nav">{visibleNav.map(n=>{const Icon=n.icon;return <button key={n.id} className={section===n.id?'nav-item active':'nav-item'} onClick={()=>openSection(n.id)}><Icon size={18}/><span>{n.label}</span>{n.id==='comunicacao'&&<i className="nav-dot"/>}</button>})}</nav>
+      <div className="sidebar-bottom"><div className="support-mini"><div className="support-icon"><Headphones size={17}/></div><div><b>Precisas de ajuda?</b><small>Centro de assistência BEGA</small></div><ChevronRight size={15}/></div><button className="profile-row" onClick={user?logout:login}><div className="user-avatar">{user?.photoURL?<img src={user.photoURL} alt=""/>:(user?.displayName||'B').slice(0,1).toUpperCase()}</div><div className="profile-copy"><b>{user?.displayName||'Visitante BEGA'}</b><small>{user?.email||'Modo de demonstração'}</small></div>{user?<LogOut size={16}/>:<ArrowRight size={16}/>}</button></div>
+    </aside>
+    {mobileNav&&<button className="mobile-scrim" onClick={()=>setMobileNav(false)} aria-label="Fechar menu"/>}
+    <main className="main-area">
+      <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" onClick={()=>setMobileNav(true)} aria-label="Abrir menu"><Menu size={20}/></button><div className="breadcrumb">O BEGA <ChevronRight size={13}/><b>{currentTitle}</b></div></div><div className="top-actions"><span className="demo-pill"><span/> Ambiente de demonstração</span><button className="icon-button notification-button" onClick={()=>setNoticeOpen(!noticeOpen)} aria-label="Notificações"><Bell size={19}/>{unread>0&&<i>{unread}</i>}</button>{user?<button className="top-user" onClick={logout}><span className="user-avatar">{(user.displayName||'B').slice(0,1)}</span><span>{user.displayName||'Conta BEGA'}</span><ChevronDown size={14}/></button>:<button className="btn btn-dark btn-sm" onClick={login} disabled={authBusy}>{authBusy?'A entrar...':'Entrar'}</button>}</div>
+      {noticeOpen&&<div className="notification-pop"><div className="pop-head"><b>Notificações</b><button onClick={()=>setNotices(p=>p.map(n=>({...n,unread:false})))}>Marcar lidas</button></div>{notices.map(n=><div className="notice" key={n.id}><span className={n.unread?'notice-unread':''}/><div><b>{n.title}</b><p>{n.body}</p><small>{n.time}</small></div></div>)}</div>}</header>
+      <div className="page-content">
+        {section==='inicio'&&<Dashboard role={role} orders={orders} tx={tx} onOpen={openSection} onToast={setToast}/>}
+        {section==='assistente'&&<Assistant query={aiQuery} setQuery={setAiQuery} answer={aiAnswer} ask={askAI}/>}
+        {section==='pedidos'&&<OrdersPage orders={visibleOrders} filter={filter} setFilter={setFilter} onNext={moveOrder} onNew={()=>setShowNewOrder(true)}/>}
+        {section==='entregas'&&<DeliveriesPage orders={orders} onNext={moveOrder} onToast={setToast}/>}
+        {section==='mapa'&&<MapPage orders={orders}/>}
+        {section==='lojas'&&<StoresPage role={role} stores={storeList} setStores={setStoreList} query={query} setQuery={setQuery} cart={cart} setCart={setCart} onToast={setToast}/>}
+        {section==='comunicacao'&&<CommunicationPage orders={orders}/>}
+        {section==='carteira'&&<WalletPage tx={tx} action={walletAction} setAction={setWalletAction} amount={walletAmount} setAmount={setWalletAmount} showAction={showWalletAction} setShowAction={setShowWalletAction} onSubmit={addWalletMovement}/>}
+        {section==='relatorios'&&<ReportsPage orders={orders} tx={tx} onExport={exportCsv}/>}
+        {section==='parceiros'&&<PartnersPage referrals={referrals} setReferrals={setReferrals} onCopy={copyReferral} copied={copied}/>}
+        {section==='apoio'&&<SupportPage onToast={setToast}/>}
+        {section==='definicoes'&&<SettingsPage role={role} user={user} onLogin={login} onLogout={logout}/>}
+      </div>
+      <footer className="app-footer"><span>© 2026 O BEGA · Delivery Operations</span><span><ShieldCheck size={13}/> Dados demonstrativos · Integrações externas não ligadas</span></footer>
+    </main>
+    {showNewOrder&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowNewOrder(false)}}><div className="modal"><div className="modal-head"><div><small>NOVA OPERAÇÃO</small><h2>Criar encomenda</h2></div><button className="icon-button" onClick={()=>setShowNewOrder(false)}><X size={18}/></button></div><label>Nome do cliente<input value={newOrderName} onChange={e=>setNewOrderName(e.target.value)} placeholder="Nome do cliente"/></label><label>Valor total (Kz)<input type="number" min="0" value={newOrderTotal} onChange={e=>setNewOrderTotal(e.target.value)}/></label><div className="modal-note">Esta encomenda é guardada apenas no navegador, como demonstração.</div><button className="btn btn-primary full" onClick={addOrder}>Criar encomenda</button></div></div>}
+    {toast&&<div className="toast"><CheckCircle2 size={17}/>{toast}</div>}
+  </div>;
 }
+function PageHeading({eyebrow,title,desc,action}:{eyebrow:string;title:string;desc:string;action?:ReactNode}){return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{desc}</p></div>{action}</div>;}
+function Metric({label,value,change,icon:Icon,tone='orange'}:{label:string;value:string;change:string;icon:typeof Activity;tone?:string}){return <div className="metric-card"><div className="metric-top"><span>{label}</span><span className={'metric-icon '+tone}><Icon size={18}/></span></div><strong>{value}</strong><small><TrendingUp size={13}/>{change}</small></div>;}
+function Dashboard({role,orders,tx,onOpen,onToast}:{role:Role;orders:Order[];tx:Tx[];onOpen:(s:Section)=>void;onToast:(s:string)=>void}) {
+ const active=orders.filter(o=>!['Entregue','Cancelado'].includes(o.status)).length;const delivered=orders.filter(o=>o.status==='Entregue').length;const total=orders.reduce((s,o)=>s+o.total,0);
+ const heading:Record<Role,string>={cliente:'Tudo o que precisas, num só lugar.',entregador:'O teu trabalho, organizado.',vendedor:'A tua operação, sob controlo.',admin:'Visão completa da operação.',afiliado:'Acompanha as tuas referências.'};
+ const shortcuts: [Section,typeof Activity,string,string][] = role==='cliente'?[['assistente',Bot,'Assistente AI','Pesquisar e comparar'],['lojas',Store,'Explorar lojas','Produtos e serviços'],['pedidos',Package,'Encomendas','Acompanhar pedidos'],['carteira',Wallet,'Carteira','Movimentos e saldo']]:role==='entregador'?[['entregas',Truck,'Missões','Pedidos e rotas'],['comunicacao',Phone,'Comunicação','Contactos rápidos'],['carteira',Wallet,'Ganhos','Movimentos e carteira'],['relatorios',Activity,'Desempenho','Relatórios e despesas']]:[['pedidos',ShoppingBag,'Encomendas','Gerir pedidos'],['lojas',Store,'A minha loja','Catálogo e stock'],['relatorios',Activity,'Relatórios','Analisar resultados'],['parceiros',Users,'Parceiros','Afiliação e referências']];
+ return <><div className="welcome-strip"><div><div className="eyebrow light">QUINTA-FEIRA, 31 DE DEZEMBRO</div><h1>{heading[role]}</h1><p>Pesquisa, operações, comunicação e controlo — com o BEGA ao teu lado.</p><button className="btn btn-white" onClick={()=>onOpen(role==='cliente'?'assistente':role==='entregador'?'entregas':'relatorios')}>{role==='cliente'?'Encontrar produtos':'Ver atividade'} <ArrowRight size={16}/></button></div><div className="welcome-art"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="welcome-package"><Package size={54}/></div><span className="float-tag tag-one"><Zap size={14}/> Operações simples</span><span className="float-tag tag-two"><MapPin size={14}/> Luanda</span></div></div>
+ <div className="section-row"><div><h2>Resumo da operação</h2><p>Indicadores ilustrativos deste ambiente.</p></div><button className="text-action" onClick={()=>onOpen('relatorios')}>Ver relatórios <ArrowRight size={15}/></button></div>
+ <div className="metrics-grid"><Metric label={role==='cliente'?'Encomendas':'Operações registadas'} value={String(orders.length)} change="+8,2% no período" icon={ShoppingBag}/><Metric label="Em andamento" value={String(active)} change="Pedidos ativos" icon={Activity} tone="blue"/><Metric label="Concluídas" value={String(delivered)} change="Estado final" icon={CheckCircle2} tone="green"/><Metric label="Volume registado" value={money(total)} change="Dados de demonstração" icon={Wallet} tone="purple"/></div>
+ <div className="dashboard-grid"><div className="panel"><div className="panel-head"><div><h3>Encomendas recentes</h3><p>Atividade operacional</p></div><button className="text-action" onClick={()=>onOpen(role==='entregador'?'entregas':'pedidos')}>Ver todas <ArrowRight size={14}/></button></div><OrderTable orders={orders.slice(0,4)} compact/></div><div className="panel"><div className="panel-head"><div><h3>Acesso rápido</h3><p>Ferramentas do teu perfil</p></div></div><div className="quick-grid">{shortcuts.map(([s,I,t,d])=>{const Icon=I;return <button key={s} className="quick-item" onClick={()=>onOpen(s)}><span><Icon size={18}/></span><b>{t}</b><small>{d}</small></button>})}</div></div></div>
+ <div className="section-row"><div><h2>Atividade recente</h2><p>Movimentos e acontecimentos recentes.</p></div><button className="text-action" onClick={()=>onOpen('comunicacao')}>Centro de comunicação <ArrowRight size={15}/></button></div><div className="activity-list">{tx.slice(0,3).map(t=><div className="activity-row" key={t.id}><div className={'activity-icon '+t.kind}>{t.kind==='out'?<ArrowUpRight size={17}/>:<ArrowDownLeft size={17}/>}</div><div className="activity-copy"><b>{t.title}</b><small>{t.detail} · {t.date}</small></div><strong className={t.amount<0?'negative':'positive'}>{t.amount>0?'+':''}{money(t.amount)}</strong></div>)}</div>
+ <div className="notice-banner"><div className="notice-symbol"><ShieldCheck size={21}/></div><div><b>Transparência em cada operação</b><p>Este ambiente usa dados demonstrativos. Pagamentos, chamadas e integrações externas ainda não estão ativos.</p></div><button className="text-action" onClick={()=>onToast('A documentação de integração será adicionada na fase de ligação aos serviços.')}>Saber mais <ArrowRight size={14}/></button></div></>;
+}
+function OrderTable({orders,compact=false}:{orders:Order[];compact?:boolean}){return <div className="table-wrap"><table><thead><tr><th>Encomenda</th><th>Cliente / loja</th><th>Valor</th><th>Estado</th>{!compact&&<th>Canal</th>}</tr></thead><tbody>{orders.map(o=><tr key={o.id}><td><b>{o.id}</b><small>{o.time} · {o.zone}</small></td><td><b>{o.customer}</b><small>{o.store}</small></td><td><b>{money(o.total)}</b></td><td><span className={'status status-'+o.status.toLowerCase().replaceAll(' ','-')}>{o.status}</span></td>{!compact&&<td>{o.channel}</td>}</tr>)}</tbody></table>{orders.length===0&&<div className="empty-state">Não existem encomendas neste filtro.</div>}</div>;}
+function OrdersPage({orders,filter,setFilter,onNext,onNew}:{orders:Order[];filter:string;setFilter:(s:string)=>void;onNext:(id:string)=>void;onNew:()=>void}){return <><PageHeading eyebrow="GESTÃO COMERCIAL" title="Encomendas" desc="Acompanha cada pedido desde a receção até à confirmação da entrega." action={<button className="btn btn-primary" onClick={onNew}><Plus size={16}/> Nova encomenda</button>}/><div className="filter-bar"><div className="filter-title"><Filter size={16}/> Filtrar estado</div>{['Todos',...statusFlow,'Cancelado'].map(s=><button key={s} className={filter===s?'filter-chip selected':'filter-chip'} onClick={()=>setFilter(s)}>{s}</button>)}</div><div className="panel"><div className="panel-head"><div><h3>Lista de encomendas</h3><p>{orders.length} registos encontrados · dados demonstrativos</p></div><span className="soft-tag">Atualização local</span></div><OrderTable orders={orders}/></div><div className="order-cards">{orders.filter(o=>!['Entregue','Cancelado'].includes(o.status)).map(o=><div className="order-card" key={o.id}><div className="order-card-top"><b>{o.id}</b><span className="status">{o.status}</span></div><h3>{o.store}</h3><p>{o.customer} · {o.zone}</p><div className="order-card-bottom"><b>{money(o.total)}</b><button className="btn btn-outline btn-sm" onClick={()=>onNext(o.id)}>Avançar estado <ArrowRight size={14}/></button></div></div>)}</div></>;}
+function DeliveriesPage({orders,onNext,onToast}:{orders:Order[];onNext:(id:string)=>void;onToast:(s:string)=>void}){const missions=orders.filter(o=>!['Entregue','Cancelado'].includes(o.status));return <><PageHeading eyebrow="BEGA RIDER" title="Entregas e missões" desc="Organiza recolhas, deslocações, confirmações e ganhos numa única central." action={<button className="btn btn-outline" onClick={()=>onToast('A disponibilidade foi alterada apenas nesta demonstração.')}><span className="online-dot"/> Disponível</button>}/><div className="metrics-grid"><Metric label="Missões ativas" value={String(missions.length)} change="A acompanhar" icon={Truck}/><Metric label="Concluídas hoje" value="12" change="Demonstração" icon={CheckCircle2} tone="green"/><Metric label="Ganhos estimados" value="18.500 Kz" change="Antes das despesas" icon={Wallet} tone="purple"/><Metric label="Tempo médio" value="28 min" change="Por entrega" icon={Clock3} tone="blue"/></div><div className="section-row"><div><h2>Fila de missões</h2><p>Pedidos que exigem uma ação operacional.</p></div><span className="soft-tag">{missions.length} ativos</span></div><div className="mission-list">{missions.map((o,i)=><div className="mission-card" key={o.id}><div className="mission-number">{String(i+1).padStart(2,'0')}</div><div className="mission-info"><div className="mission-top"><b>{o.id} · {o.store}</b><span className="status">{o.status}</span></div><p>{o.customer} · {o.zone}</p><div className="mission-meta"><span><MapPin size={13}/>{o.zone}</span><span><Clock3 size={13}/>~{25+i*5} min</span><span><Wallet size={13}/>+{money(2500+i*250)}</span></div></div><button className="btn btn-outline btn-sm" onClick={()=>onNext(o.id)}>Atualizar <ChevronRight size={14}/></button></div>)}</div><div className="notice-banner"><div className="notice-symbol"><ShieldCheck size={21}/></div><div><b>Segurança do entregador</b><p>O modo de condução deve usar instruções por voz e ações simples. Não interajas com o ecrã enquanto conduzes.</p></div></div></>;}
+function MapPage({orders}:{orders:Order[]}){return <><PageHeading eyebrow="BEGA MAP" title="Mapa operacional" desc="Visualização geográfica 2D de Luanda. A posição real de pedidos e entregadores só aparece com localização autorizada."/><div className="map-layout"><div className="map-frame"><iframe title="Mapa de Luanda" src="https://www.openstreetmap.org/export/embed.html?bbox=13.120%2C-8.990%2C13.330%2C-8.780&layer=mapnik" loading="lazy"/><div className="map-legend"><span><i className="map-pin store-pin"/> Lojas</span><span><i className="map-pin rider-pin"/> Entregadores</span><span><i className="map-pin order-pin"/> Encomendas</span></div></div><div className="panel map-side"><div className="panel-head"><div><h3>Operações por zona</h3><p>Dados de exemplo</p></div></div>{[['Talatona',2],['Benfica',1],['Maianga',1],['Viana',0],['Kilamba',0]].map(([z,n])=><div className="zone-row" key={String(z)}><span><MapPin size={14}/>{z}</span><b>{n} pedidos</b></div>)}<div className="privacy-tip"><ShieldCheck size={16}/> O mapa base é geográfico; os marcadores operacionais ainda não representam GPS real.</div></div></div><div className="panel"><div className="panel-head"><div><h3>Pedidos acompanháveis</h3><p>{orders.filter(o=>o.status!=='Entregue').length} operações não concluídas</p></div></div>{orders.filter(o=>o.status!=='Entregue').map(o=><div className="activity-row" key={o.id}><div className="activity-icon"><MapPin size={17}/></div><div className="activity-copy"><b>{o.id} · {o.zone}</b><small>{o.store} → {o.customer}</small></div><span className="status">{o.status}</span></div>)}</div></>;}
+function StoresPage({role,stores,setStores,query,setQuery,cart,setCart,onToast}:{role:Role;stores:string[];setStores:(s:string[])=>void;query:string;setQuery:(s:string)=>void;cart:number[];setCart:(s:number[])=>void;onToast:(s:string)=>void}){const filtered=products.filter(p=>(p.name+' '+p.store+' '+p.category).toLowerCase().includes(query.toLowerCase()));const cartProducts=products.filter(p=>cart.includes(p.id));const cartTotal=cartProducts.reduce((s,p)=>s+p.price,0);return <><PageHeading eyebrow="COMÉRCIO E CATÁLOGO" title={role==='vendedor'?'Gestão da loja':'Lojas e produtos'} desc="Consulta ofertas, disponibilidade e informação comercial. Os produtos apresentados são exemplos." action={role==='vendedor'?<button className="btn btn-primary" onClick={()=>{const n=window.prompt('Nome da nova loja');if(n?.trim()){setStores([...stores,n.trim()]);onToast('Loja adicionada ao catálogo demonstrativo.')}}}><Plus size={16}/> Adicionar loja</button>:undefined}/><div className="search-large"><Search size={19}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Pesquisar produtos, lojas ou categorias..."/><span>⌘ K</span></div><div className="store-chips">{['Todos','Supermercado','Restaurante','Farmácia','Eletrónica'].map(c=><button key={c} className={(query===c?'selected ':'')+'filter-chip'} onClick={()=>setQuery(c==='Todos'?'':c)}>{c}</button>)}</div><div className="product-grid">{filtered.map(p=><div className="product-card" key={p.id}><div className="product-visual"><span>{p.icon}</span><small>{p.category}</small></div><div className="product-content"><div className="product-store"><Store size={12}/>{p.store}</div><h3>{p.name}</h3><div className="product-meta"><span>★ {p.rating}</span><span><Clock3 size={12}/> {p.eta} min</span></div><div className="product-bottom"><b>{money(p.price)}</b><button className={cart.includes(p.id)?'add-button added':'add-button'} onClick={()=>{setCart(cart.includes(p.id)?cart.filter(x=>x!==p.id):[...cart,p.id]);onToast(cart.includes(p.id)?'Produto removido do carrinho.':'Produto adicionado ao carrinho.')}}>{cart.includes(p.id)?<Check size={16}/>:<Plus size={16}/>}</button></div><small className="stock-label">{p.stock}</small></div></div>)}</div><div className="panel store-register"><div><h3>Estabelecimentos disponíveis</h3><p>Registos locais de demonstração; não representam integrações confirmadas.</p></div><div className="store-list">{stores.map(s=><span key={s}><Store size={15}/>{s}<i>Exemplo</i></span>)}</div></div>{cart.length>0&&<div className="cart-float"><div><b>{cart.length} produtos</b><small>Total: {money(cartTotal)}</small></div><button className="btn btn-primary" onClick={()=>onToast('Checkout demonstrativo: não foi enviada nenhuma encomenda nem processado pagamento.')}>Rever carrinho <ArrowRight size={15}/></button></div>}</>;}
+function Assistant({query,setQuery,answer,ask}:{query:string;setQuery:(s:string)=>void;answer:string;ask:()=>void}){return <><PageHeading eyebrow="BEGA INTELLIGENCE" title="Assistente BEGA AI" desc="Um ponto de entrada para pesquisar, comparar, planear e compreender operações de delivery."/><div className="ai-hero"><div className="ai-orb"><Bot size={34}/></div><div><span className="ai-label"><span/> ASSISTENTE DE OPERAÇÕES</span><h2>O que precisas de resolver hoje?</h2><p>Escreve como falarias com uma pessoa. O assistente ajuda a estruturar a tarefa.</p></div></div><div className="ai-composer"><textarea value={query} onChange={e=>setQuery(e.target.value)} placeholder="Ex.: Quero encontrar arroz de 25 kg com entrega no Talatona até 20.000 Kz..."/><div className="composer-bottom"><span><ShieldCheck size={14}/> Confirma sempre preços e disponibilidade.</span><button className="btn btn-primary" onClick={ask}><Bot size={16}/> Perguntar ao BEGA</button></div></div>{answer&&<div className="ai-answer"><div className="answer-head"><span><Bot size={17}/> BEGA AI</span><small>Resposta demonstrativa</small></div><p>{answer}</p></div>}<div className="section-row"><div><h2>Podes pedir ajuda com</h2><p>Exemplos de tarefas para o assistente.</p></div></div><div className="prompt-grid">{[['Comparar preços','Encontra a opção com menor custo total.'],['Planear entregas','Ajuda a organizar recolhas e destinos.'],['Analisar ganhos','Resume ganhos, despesas e rentabilidade.'],['Gerir a loja','Identifica tarefas pendentes e stock.']].map(([t,d])=><button className="prompt-card" key={t} onClick={()=>setQuery(t==='Comparar preços'?'Compara preços e taxas de entrega.':t==='Planear entregas'?'Ajuda-me a organizar as entregas pendentes.':t==='Analisar ganhos'?'Faz um relatório dos meus ganhos e despesas.':'Ajuda-me a gerir a loja e o stock.')}><span><Zap size={16}/></span><b>{t}</b><small>{d}</small><ArrowRight size={15}/></button>)}</div><div className="integration-note"><ShieldCheck size={18}/><p><b>Limite atual:</b> o assistente desta versão usa exemplos locais. Para consultar preços reais e agir em MANO, Kubinga, Tupuca ou outras plataformas, serão necessárias APIs e autorizações dos respetivos serviços.</p></div></>;}
+function CommunicationPage({orders}:{orders:Order[]}){return <><PageHeading eyebrow="BEGA CONNECT" title="Central de comunicação" desc="Contactos e mensagens associados às operações. As ligações abaixo abrem o serviço de comunicação do teu dispositivo."/><div className="communication-layout"><div className="panel"><div className="panel-head"><div><h3>Contactos de encomendas</h3><p>Usa os contactos fornecidos e autorizados pela operação.</p></div><span className="soft-tag">{orders.length} pedidos</span></div>{orders.map(o=><div className="contact-row" key={o.id}><div className="contact-avatar">{o.customer.slice(0,1)}</div><div className="contact-copy"><b>{o.customer}</b><small>{o.id} · {o.store}</small></div><span className="status">{o.status}</span><a className="icon-button" href="tel:" aria-label="Ligar — configurar número de contacto"><Phone size={17}/></a><a className="icon-button" href="https://wa.me/" target="_blank" rel="noreferrer" aria-label="Abrir WhatsApp"><MessageCircle size={17}/></a></div>)}</div><div className="panel comm-side"><div className="comm-icon"><Headphones size={24}/></div><h3>Centro de assistência</h3><p>Organiza dúvidas, atrasos, problemas com produtos e incidentes de entrega.</p><a className="btn btn-outline full" href="https://wa.me/" target="_blank" rel="noreferrer">Abrir WhatsApp <ArrowRight size={15}/></a><div className="privacy-tip"><ShieldCheck size={16}/> Não partilhes dados pessoais desnecessários. A gravação de chamadas exige suporte técnico e consentimento apropriado.</div></div></div><div className="notice-banner"><div className="notice-symbol"><Phone size={20}/></div><div><b>Chamadas integradas ainda não configuradas</b><p>Os números reais devem vir dos perfis e pedidos autorizados. Esta versão não grava chamadas nem expõe números privados.</p></div></div></>;}
+function WalletPage({tx,action,setAction,amount,setAmount,showAction,setShowAction,onSubmit}:{tx:Tx[];action:'depositar'|'levantar';setAction:(v:'depositar'|'levantar')=>void;amount:string;setAmount:(v:string)=>void;showAction:boolean;setShowAction:(v:boolean)=>void;onSubmit:()=>void}){const available=tx.filter(t=>t.kind==='in').reduce((s,t)=>s+t.amount,45500)+tx.filter(t=>t.kind==='out').reduce((s,t)=>s+t.amount,0);return <><PageHeading eyebrow="BEGA WALLET" title="Carteira digital" desc="Acompanha ganhos, comissões, movimentos e pedidos de liquidação num só lugar." action={<button className="btn btn-outline" onClick={()=>setShowAction(!showAction)}><ArrowUpRight size={16}/> Nova operação</button>}/><div className="wallet-grid"><div className="wallet-card"><div className="wallet-card-top"><span><Wallet size={18}/> SALDO DE DEMONSTRAÇÃO</span><span className="wallet-brand">BEGA</span></div><strong>{money(available)}</strong><p>Saldo calculado com movimentos fictícios locais.</p><div className="wallet-actions"><button onClick={()=>{setAction('depositar');setShowAction(true)}}><ArrowDownLeft size={16}/> Carregar</button><button onClick={()=>{setAction('levantar');setShowAction(true)}}><ArrowUpRight size={16}/> Levantar</button></div></div><div className="wallet-stat"><div><span>Ganhos registados</span><TrendingUp size={18}/></div><b>{money(18700)}</b><small>Inclui entregas de exemplo</small><div><span>Comissões pendentes</span><Clock3 size={18}/></div><b>{money(1000)}</b><small>Aguardam validação</small></div></div>{showAction&&<div className="panel wallet-form"><div className="panel-head"><div><h3>{action==='depositar'?'Solicitar carregamento':'Solicitar levantamento'}</h3><p>Registo demonstrativo, sem movimentação de fundos.</p></div><button className="icon-button" onClick={()=>setShowAction(false)}><X size={17}/></button></div><div className="wallet-form-row"><label>Valor em Kz<input type="number" min="1" value={amount} onChange={e=>setAmount(e.target.value)}/></label><button className="btn btn-primary" onClick={onSubmit}>Registar pedido</button></div></div>}<div className="panel"><div className="panel-head"><div><h3>Histórico de movimentos</h3><p>Registo de demonstração, sem ligação bancária.</p></div></div>{tx.map(t=><div className="activity-row" key={t.id}><div className={'activity-icon '+t.kind}>{t.kind==='out'?<ArrowUpRight size={17}/>:<ArrowDownLeft size={17}/>}</div><div className="activity-copy"><b>{t.title}</b><small>{t.detail} · {t.date}</small></div><strong className={t.amount<0?'negative':t.kind==='pending'?'pending-text':'positive'}>{t.amount>0?'+':''}{money(t.amount)}</strong><span className="status">{t.kind==='pending'?'Pendente':'Registado'}</span></div>)}</div><div className="integration-note"><ShieldCheck size={18}/><p><b>Proteção financeira:</b> uma carteira real exige livro contabilístico imutável, validação no servidor, reconciliação, autenticação reforçada e integração com prestador de pagamento autorizado. BegaCoins devem permanecer separados de dinheiro real.</p></div></>;}
+function ReportsPage({orders,tx,onExport}:{orders:Order[];tx:Tx[];onExport:()=>void}){const delivered=orders.filter(o=>o.status==='Entregue').length;const active=orders.filter(o=>!['Entregue','Cancelado'].includes(o.status)).length;const total=orders.reduce((s,o)=>s+o.total,0);return <><PageHeading eyebrow="ANÁLISE E DESEMPENHO" title="Relatórios" desc="Indicadores para decisões operacionais, comerciais e financeiras." action={<button className="btn btn-outline" onClick={onExport}><Download size={16}/> Exportar CSV</button>}/><div className="metrics-grid"><Metric label="Volume de encomendas" value={String(orders.length)} change="Registos disponíveis" icon={ShoppingBag}/><Metric label="Taxa de conclusão" value={orders.length?Math.round(delivered/orders.length*100)+'%':'0%'} change="Entregues / total" icon={CheckCircle2} tone="green"/><Metric label="Operações ativas" value={String(active)} change="Exigem acompanhamento" icon={Activity} tone="blue"/><Metric label="Valor total registado" value={money(total)} change="Valor bruto ilustrativo" icon={Wallet} tone="purple"/></div><div className="report-grid"><div className="panel"><div className="panel-head"><div><h3>Distribuição de estados</h3><p>Encomendas por fase</p></div></div>{statusFlow.map(s=>{const n=orders.filter(o=>o.status===s).length;const pct=orders.length?n/orders.length*100:0;return <div className="bar-row" key={s}><div><span>{s}</span><b>{n}</b></div><div className="bar-track"><i style={{width:pct+'%'}}/></div></div>})}</div><div className="panel"><div className="panel-head"><div><h3>Resumo financeiro</h3><p>Movimentos registados</p></div></div><div className="finance-summary"><div><span>Entradas</span><b className="positive">{money(tx.filter(t=>t.amount>0).reduce((s,t)=>s+t.amount,0))}</b></div><div><span>Saídas</span><b className="negative">{money(Math.abs(tx.filter(t=>t.amount<0).reduce((s,t)=>s+t.amount,0)))}</b></div><div><span>Pendentes</span><b>{tx.filter(t=>t.kind==='pending').length}</b></div></div></div></div><div className="ai-report"><div><Bot size={20}/><b>Leitura inteligente dos indicadores</b></div><p>{delivered} encomendas estão concluídas e {active} continuam ativas. O valor total demonstrativo registado é {money(total)}. Para identificar causas de atrasos, rentabilidade por zona ou tendências reais, será necessário recolher dados históricos consistentes.</p></div></>;}
+function PartnersPage({referrals,setReferrals,onCopy,copied}:{referrals:number;setReferrals:(n:number)=>void;onCopy:()=>void;copied:boolean}){return <><PageHeading eyebrow="BEGA PARTNERS" title="Parceiros e afiliação" desc="Angaria lojas, recomenda serviços e acompanha referências e comissões." action={<button className="btn btn-primary" onClick={()=>setReferrals(referrals+1)}><Plus size={16}/> Registar referência demo</button>}/><div className="metrics-grid"><Metric label="Referências" value={String(referrals)} change="Registos demonstrativos" icon={Users}/><Metric label="Aprovadas" value="12" change="Lojas e parceiros" icon={CheckCircle2} tone="green"/><Metric label="Comissões pendentes" value="8.000 Kz" change="Aguardam validação" icon={Clock3} tone="blue"/><Metric label="Comissões pagas" value="25.000 Kz" change="Histórico demonstrativo" icon={Wallet} tone="purple"/></div><div className="partner-grid"><div className="panel referral-panel"><div className="referral-icon"><Users size={24}/></div><h3>O teu código de referência</h3><p>Partilha o código com lojas e parceiros. A comissão real só poderá ser atribuída após aprovação, operação elegível e validação.</p><div className="referral-code"><b>BEGA-AGENTE-01</b><button className="icon-button" onClick={onCopy}>{copied?<Check size={17}/>:<Copy size={17}/>}</button></div><button className="btn btn-primary full" onClick={onCopy}><Copy size={15}/> Copiar código</button></div><div className="panel"><div className="panel-head"><div><h3>Tipos de parceiros</h3><p>Modelo de expansão do ecossistema.</p></div></div>{[['Afiliado','Recomenda lojas e serviços.'],['Agente comercial','Angaria e acompanha comerciantes.'],['Parceiro logístico','Disponibiliza frota e entregadores.'],['Parceiro tecnológico','Fornece APIs e serviços integrados.']].map(([t,d],i)=><div className="partner-type" key={t}><span>{i+1}</span><div><b>{t}</b><small>{d}</small></div><ChevronRight size={15}/></div>)}</div></div><div className="notice-banner"><div className="notice-symbol"><ShieldCheck size={20}/></div><div><b>Comissões transparentes</b><p>Regras, percentagens, atribuição, estornos e pagamentos devem ser definidos em contrato e registados por evento auditável.</p></div></div></>;}
+function SupportPage({onToast}:{onToast:(s:string)=>void}){return <><PageHeading eyebrow="CENTRO DE AJUDA" title="Ajuda e incidentes" desc="Regista problemas e acompanha a resolução de situações operacionais."/><div className="support-grid">{[['Pedido atrasado','Reportar atraso ou ausência de atualização.'],['Problema com produto','Produto em falta, danificado ou incorreto.'],['Problema de pagamento','Pagamento pendente, duplicado ou não reconhecido.'],['Segurança','Reportar risco ou incidente durante uma entrega.']].map(([t,d],i)=><button className="support-card" key={t} onClick={()=>onToast('Categoria selecionada: '+t+'. O registo de tickets será ligado ao backend na próxima fase.')}><span>{i===0?<Clock3/>:i===1?<Package/>:i===2?<CreditCard/>:<ShieldCheck/>}</span><b>{t}</b><small>{d}</small><em>Abrir ocorrência <ArrowRight size={14}/></em></button>)}</div><div className="panel support-contact"><div className="support-icon large"><Headphones size={23}/></div><div><h3>Precisas de falar com o suporte?</h3><p>O canal de atendimento será configurado com contactos oficiais do BEGA.</p></div><button className="btn btn-outline" onClick={()=>onToast('O canal oficial de suporte ainda não foi configurado.')}>Contactar suporte</button></div></>;}
+function SettingsPage({role,user,onLogin,onLogout}:{role:Role;user:User|null;onLogin:()=>void;onLogout:()=>void}){return <><PageHeading eyebrow="CONTA E PREFERÊNCIAS" title="Definições" desc="Controla a tua conta, perfil de trabalho, privacidade e preferências."/><div className="settings-layout"><div className="panel settings-card"><div className="panel-head"><div><h3>Conta BEGA</h3><p>Identidade e autenticação</p></div><ShieldCheck size={19}/></div><div className="account-row"><div className="user-avatar large">{(user?.displayName||'B').slice(0,1)}</div><div><b>{user?.displayName||'Visitante BEGA'}</b><small>{user?.email||'Não autenticado'}</small></div><span className="status">{user?'Ligada':'Demonstração'}</span></div><button className="btn btn-outline" onClick={user?onLogout:onLogin}>{user?'Terminar sessão':'Entrar com Google'}</button></div><div className="panel settings-card"><div className="panel-head"><div><h3>Perfil de trabalho</h3><p>Área ativa nesta demonstração</p></div></div><div className="setting-line"><span>Perfil atual</span><b>{roleNames[role]}</b></div><div className="setting-line"><span>Moeda</span><b>Kwanza (AOA)</b></div><div className="setting-line"><span>Região</span><b>Luanda, Angola</b></div><div className="setting-line"><span>Idioma</span><b>Português</b></div></div><div className="panel settings-card"><div className="panel-head"><div><h3>Privacidade e segurança</h3><p>Princípios para a versão de produção</p></div></div>{['Acesso por função e permissões','Proteção de dados pessoais','Histórico de ações e auditoria','Autenticação reforçada para operações financeiras'].map(t=><div className="setting-line" key={t}><span>{t}</span><ShieldCheck size={16} className="positive"/></div>)}</div></div></>;}
