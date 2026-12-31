@@ -510,9 +510,12 @@ service cloud.firestore {
         request.resource.data.role == 'cliente' &&
         request.resource.data.createdAt == request.time &&
         request.resource.data.updatedAt == request.time;
-      allow update: if deliverySignedIn() && request.auth.uid == uid &&
+      allow update: if deliveryAdmin() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role','updatedAt']) &&
+        request.resource.data.updatedAt == request.time ||
+        (deliverySignedIn() && request.auth.uid == uid &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','updatedAt']) &&
-        request.resource.data.updatedAt == request.time;
+        request.resource.data.updatedAt == request.time);
       allow delete: if deliveryAdmin();
     }
 
