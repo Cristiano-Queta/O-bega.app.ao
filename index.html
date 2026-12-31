@@ -1,67 +1,16 @@
 <!doctype html>
-<html lang="pt">
+<html lang="pt-AO">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>O Bega — Jogo de Entregas em Mundo Voxel</title>
-    <meta name="description" content="Explore a cidade voxel O Bega: compre hambúrgueres e essenciais, venda na sua banca, escolha o seu papel e receba entregas inteligentes por moto." />
-    <meta property="og:title" content="O Bega — Jogo de Entregas em Mundo Voxel" />
-    <meta property="og:description" content="Explore a cidade voxel O Bega: compre hambúrgueres e essenciais, venda na sua banca, escolha o seu papel e receba entregas inteligentes por moto." />
-    <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <meta name="theme-color" content="#17263a" />
+    <title>O BEGA — Delivery Operations</title>
+    <meta name="description" content="O BEGA organiza compras, entregas, lojas, comunicação, carteira digital, relatórios e parceiros num único espaço." />
+    <meta property="og:title" content="O BEGA — Delivery Operations" />
+    <meta property="og:description" content="A central inteligente para o ecossistema de delivery." />
   </head>
-  <body class="bg-[#8ECAE6] text-[#141413] antialiased selection:bg-[#FF5A00]/15 selection:text-[#141413]">
-    <div id="root">
-      <div id="obega-boot" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#8ECAE6;font-family:system-ui,-apple-system,sans-serif;color:#141413;padding:24px;text-align:center;">
-        <div style="background:rgba(20,20,19,0.9);color:#fff;padding:20px 28px;border-radius:16px;box-shadow:0 20px 40px rgba(0,0,0,0.2);max-width:340px;">
-          <div style="font-size:24px;font-weight:800;letter-spacing:-0.02em;">O Bega</div>
-          <div id="obega-boot-msg" style="font-size:13px;color:rgba(255,255,255,0.8);margin-top:8px;">A carregar a praça...</div>
-        </div>
-      </div>
-    </div>
-    <script>
-      (function () {
-        function showBootError(msg) {
-          if (window.__OBEGA_MOUNTED__) return;
-          var root = document.getElementById('root');
-          if (!root) return;
-          var safe = String(msg || 'Erro inesperado ao iniciar a aplicação.');
-          while (root.firstChild) root.removeChild(root.firstChild);
-          var overlay = document.createElement('div');
-          overlay.setAttribute('style', 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#141413;color:#fff;font-family:system-ui,-apple-system,sans-serif;padding:24px;');
-          var card = document.createElement('div');
-          card.setAttribute('style', 'max-width:440px;width:100%;background:#1E1E1C;border:1px solid rgba(255,255,255,0.16);border-radius:16px;padding:24px;');
-          var heading = document.createElement('h1');
-          heading.setAttribute('style', 'margin:0 0 8px;font-size:20px;font-weight:800;color:#FF5A00;');
-          heading.textContent = 'O Bega não conseguiu iniciar';
-          var para = document.createElement('p');
-          para.setAttribute('style', 'margin:0 0 16px;font-size:12px;line-height:1.5;color:rgba(255,255,255,0.8);word-break:break-word;');
-          para.textContent = safe;
-          var btn = document.createElement('button');
-          btn.type = 'button';
-          btn.setAttribute('style', 'background:#FF5A00;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-size:12px;font-weight:700;cursor:pointer;');
-          btn.textContent = 'Recarregar';
-          btn.addEventListener('click', function () { window.location.reload(); });
-          card.appendChild(heading);
-          card.appendChild(para);
-          card.appendChild(btn);
-          overlay.appendChild(card);
-          root.appendChild(overlay);
-        }
-        window.addEventListener('error', function (e) {
-          var detail = e.message || (e.error && e.error.message) || 'Erro de carregamento de script.';
-          if (e.filename) detail += ' (' + e.filename.split('/').pop() + (e.lineno ? ':' + e.lineno : '') + ')';
-          showBootError(detail);
-        });
-        window.addEventListener('unhandledrejection', function (e) {
-          var r = e.reason;
-          showBootError((r && r.message) ? r.message : String(r || 'Promessa rejeitada no arranque.'));
-        });
-      })();
-    </script>
+  <body>
+    <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
