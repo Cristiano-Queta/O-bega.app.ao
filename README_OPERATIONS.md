@@ -1,51 +1,62 @@
 # O BEGA — Delivery Operations
 
-Aplicação web de operações de delivery, construída sobre o repositório existente O-bega.app.ao. Esta edição substitui a experiência de mundo 3D por uma interface operacional 2D, mantendo React, TypeScript, Vite e a configuração Firebase já existente.
+Aplicação 2D de delivery para clientes, comerciantes, entregadores e administração. A experiência principal já não depende do mundo voxel/3D.
 
-## Módulos incluídos na interface
+## Stack
+- React 19 + TypeScript + Vite
+- Firebase Authentication (Google)
+- Cloud Firestore (catálogo, encomendas, mensagens, candidaturas, suporte e pedidos de carteira)
+- OpenStreetMap incorporado para mapa base
+- Lucide React
 
-- Visão geral adaptada a cliente, entregador, comerciante, administrador e afiliado.
-- Assistente BEGA AI (fluxos demonstrativos locais; não consulta plataformas externas).
-- Encomendas e estados operacionais.
-- Entregas e missões.
-- Mapa 2D OpenStreetMap centrado em Luanda.
-- Lojas, catálogo e carrinho demonstrativo.
-- Central de comunicação (atalhos; contactos reais ainda não ligados).
-- Carteira de demonstração e movimentos.
-- Relatórios e exportação CSV.
-- Parceiros, referências e comissões demonstrativas.
-- Ajuda, incidentes, conta e definições.
+## Módulos
+- **Cliente:** explorar lojas e produtos, carrinho, checkout, encomendas e acompanhamento de estados.
+- **Comerciante:** candidatura de loja, publicação de produtos, stock e processamento de encomendas.
+- **Entregador:** candidatura/aprovação, disponibilidade, lista de missões prontas, aceitação de missão, confirmação de recolha, início de rota e entrega.
+- **Comunicação:** mensagens associadas a cada encomenda.
+- **Mapa:** mapa geográfico de Luanda e partilha voluntária da localização GPS do entregador durante a operação.
+- **Carteira:** pedidos de carregamento e levantamento para análise, sem movimentação de fundos.
+- **Relatórios:** contagem e distribuição de estados das encomendas visíveis ao utilizador.
+- **Parceiros:** candidaturas para entregadores, lojas e afiliados.
+- **Suporte:** abertura de ocorrências.
+- **Administração:** aprovação/rejeição de candidaturas.
 
 ## Executar
+```bash
+bun install
+bun run dev
+```
 
-\`\`\`bash
-npm install
-npm run dev
-\`\`\`
+Verificação:
+```bash
+bun run lint
+bun run build
+```
 
-O projeto conserva o comando de build existente: \`npm run build\`.
+## Firestore
+As coleções novas estão protegidas por regras específicas em firestore.rules:
+- deliveryProfiles
+- deliveryStores
+- deliveryProducts
+- deliveryOrders e subcoleção messages
+- deliveryRiderPresence
+- deliveryLocations
+- deliveryStoreApplications
+- deliveryRiderApplications
+- deliveryAffiliateApplications
+- deliveryWalletRequests
+- deliverySupportTickets
 
-## Limites importantes desta entrega
+Os índices compostos usados nas consultas estão em firestore.indexes.json.
 
-Esta é uma base funcional de interface e protótipo navegável. Os registos operacionais de demonstração são guardados no armazenamento local do navegador. A autenticação Google usa a configuração Firebase existente, mas os módulos novos ainda não gravam dados operacionais no Firestore.
+**Antes de testar dados reais**, publicar as regras e os índices no projeto Firebase correto e validar as permissões com contas de cada perfil. Não substituir as regras antigas sem rever a compatibilidade com as coleções do jogo anterior.
 
-Não estão ativos:
-- Integrações com MANO, Kubinga, Tupuca, Tukoo ou outros serviços.
-- Pagamentos, depósitos, levantamentos ou custódia de dinheiro.
-- GPS real de entregadores, atribuição real de missões ou despacho automático.
-- Chamadas VoIP, gravação ou envio real de mensagens.
-- Liquidação de comissões e pagamentos de afiliados.
-- Tickets persistentes de suporte ou relatórios de dados reais.
+## Limites que ainda não são produção
+- A criação de encomenda e os preços/totais enviados pelo browser ainda precisam de validação autoritativa numa Cloud Function/servidor. Regras Firestore não substituem uma verificação de stock/preço transacional.
+- A aceitação de missão precisa de operação atómica/transaction para evitar dois entregadores a aceitar simultaneamente o mesmo pedido.
+- A partilha GPS grava coordenadas, mas a interface ainda não apresenta o marcador ao cliente nem calcula rota/ETA real.
+- Não existe pagamento online, carteira com saldo real, liquidação de comissões ou integração bancária.
+- Não existem chamadas VoIP, push notifications nem conectores oficiais MANO, Kubinga, Tupuca ou Tukoo.
+- O checkout usa dinheiro na entrega ou TPA na entrega, quando disponível, acordado diretamente entre cliente e loja.
 
-Os valores, lojas, encomendas, contactos e indicadores apresentados são exemplos de demonstração. Não devem ser usados para transações reais.
-
-## Próximas etapas de produção
-
-1. Definir modelos de dados e regras Firestore para perfis, lojas, produtos, encomendas, eventos, tickets e parceiros.
-2. Implementar operações críticas exclusivamente no servidor, com validação de identidade e autorização por função.
-3. Criar livro financeiro de dupla entrada ou ledger imutável, idempotência e reconciliação com prestador de pagamentos autorizado.
-4. Ligar mapas e localização com consentimento, retenção mínima e permissões por encomenda.
-5. Implementar conectores oficiais e webhooks apenas com autorização dos fornecedores.
-6. Adicionar testes automatizados, CI e revisão de segurança antes de produção.
-
-Nunca guardar chaves privadas, credenciais de pagamento ou segredos de servidor no frontend.
+Esta entrega é uma base funcional ligada ao Firebase para desenvolver e testar o fluxo operacional. Não deve ser usada para movimentar dinheiro real ou operar entregas comerciais sem concluir a camada de backend, testes de segurança e integrações.
