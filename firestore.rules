@@ -455,5 +455,195 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow delete: if isAdmin() && isValidId(adminUid);
     }
+
+    // ------------------------------------------------------------------
+    // O BEGA Delivery Operations — separate collections and role gates
+    // ------------------------------------------------------------------
+    function deliverySignedIn() { return request.auth != null; }
+    function deliveryAdmin() {
+      return deliverySignedIn() && (
+        request.auth.token.email == 'gildoqueta4@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function deliveryRole(role) {
+      return deliverySignedIn() &&
+        get(/databases/$(database)/documents/deliveryProfiles/$(request.auth.uid)).data.role == role;
+    }
+    function deliveryValidStatus(s) {
+      return s in ['recebido','aceite','preparacao','pronto','atribuido','recolhido','em_rota','entregue','cancelado'];
+    }
+    function deliveryValidOrder(d, id) {
+      return d.keys().hasAll(['code','buyerUid','buyerName','buyerPhone','storeId','storeName','storeOwnerUid','items','subtotal','deliveryFee','total','address','zone','paymentMethod','status','createdAt','updatedAt']) &&
+        d.keys().hasOnly(['code','buyerUid','buyerName','buyerPhone','storeId','storeName','storeOwnerUid','items','subtotal','deliveryFee','total','address','zone','note','paymentMethod','status','assignedRiderUid','assignedRiderName','createdAt','updatedAt']) &&
+        d.code is string && d.code.size() >= 5 && d.code.size() <= 32 &&
+        d.buyerUid is string && d.buyerUid == request.auth.uid &&
+        d.buyerName is string && d.buyerName.size() > 0 && d.buyerName.size() <= 80 &&
+        d.buyerPhone is string && d.buyerPhone.size() >= 6 && d.buyerPhone.size() <= 30 &&
+        d.storeId is string && d.storeId.size() > 0 && d.storeId.size() <= 128 &&
+        d.storeOwnerUid is string && d.storeOwnerUid.size() > 0 &&
+        d.items is list && d.items.size() >= 1 && d.items.size() <= 10 &&
+        d.subtotal is number && d.subtotal >= 0 && d.subtotal <= 100000000 &&
+        d.deliveryFee is number && d.deliveryFee >= 0 && d.deliveryFee <= 1000000 &&
+        d.total is number && d.total == d.subtotal + d.deliveryFee &&
+        d.address is string && d.address.size() >= 3 && d.address.size() <= 300 &&
+        d.zone is string && d.zone.size() >= 2 && d.zone.size() <= 100 &&
+        d.paymentMethod in ['cash','pos_on_delivery'] &&
+        deliveryValidStatus(d.status) &&
+        (!('note' in d) || (d.note is string && d.note.size() <= 500)) &&
+        d.createdAt == request.time && d.updatedAt == request.time;
+    }
+    function deliveryOrderRead(d) {
+      return deliveryAdmin() || (deliverySignedIn() && (
+        d.buyerUid == request.auth.uid ||
+        d.storeOwnerUid == request.auth.uid ||
+        ('assignedRiderUid' in d && d.assignedRiderUid == request.auth.uid)
+      ));
+    }
+
+    match /deliveryProfiles/{uid} {
+      allow get: if deliverySignedIn() && (request.auth.uid == uid || deliveryAdmin());
+      allow list: if deliveryAdmin();
+      allow create: if deliverySignedIn() && request.auth.uid == uid &&
+        request.resource.data.keys().hasOnly(['uid','name','email','role','createdAt','updatedAt']) &&
+        request.resource.data.uid == uid && request.resource.data.name is string &&
+        request.resource.data.role == 'cliente' &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if deliverySignedIn() && request.auth.uid == uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','updatedAt']) &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if deliveryAdmin();
+    }
+
+    match /deliveryStores/{storeId} {
+      allow get, list: if resource.data.active == true || deliveryAdmin() ||
+        (deliverySignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create, delete: if deliveryAdmin();
+      allow update: if deliveryAdmin() ||
+        (deliverySignedIn() && resource.data.ownerUid == request.auth.uid &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['phone','address','deliveryFee','etaMinutes','updatedAt']));
+    }
+
+    match /deliveryProducts/{productId} {
+      allow get, list: if resource.data.active == true || deliveryAdmin() ||
+        (deliverySignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if deliverySignedIn() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/deliveryStores/$(request.resource.data.storeId)) &&
+        get(/databases/$(database)/documents/deliveryStores/$(request.resource.data.storeId)).data.ownerUid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['storeId','storeName','ownerUid','name','category','price','stock','active','createdAt','updatedAt']) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.price is number && request.resource.data.price > 0 &&
+        request.resource.data.stock is int && request.resource.data.stock >= 0 &&
+        request.resource.data.active == true && request.resource.data.createdAt == request.time;
+      allow update: if deliveryAdmin() ||
+        (deliverySignedIn() && resource.data.ownerUid == request.auth.uid &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','category','price','stock','active','updatedAt']));
+      allow delete: if deliveryAdmin();
+    }
+
+    match /deliveryOrders/{orderId} {
+      allow get, list: if deliveryOrderRead(resource.data);
+      allow create: if deliverySignedIn() && request.resource.data.buyerUid == request.auth.uid &&
+        request.resource.data.status == 'recebido' && deliveryValidOrder(request.resource.data, orderId) &&
+        exists(/databases/$(database)/documents/deliveryStores/$(request.resource.data.storeId)) &&
+        get(/databases/$(database)/documents/deliveryStores/$(request.resource.data.storeId)).data.ownerUid == request.resource.data.storeOwnerUid &&
+        get(/databases/$(database)/documents/deliveryStores/$(request.resource.data.storeId)).data.active == true;
+      allow update: if deliverySignedIn() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','assignedRiderUid','assignedRiderName','updatedAt']) &&
+        request.resource.data.updatedAt == request.time &&
+        (
+          (deliveryAdmin() && deliveryValidStatus(request.resource.data.status)) ||
+          (resource.data.storeOwnerUid == request.auth.uid &&
+            ((resource.data.status == 'recebido' && request.resource.data.status == 'aceite') ||
+             (resource.data.status == 'aceite' && request.resource.data.status == 'preparacao') ||
+             (resource.data.status == 'preparacao' && request.resource.data.status == 'pronto'))) ||
+          (deliveryRole('entregador') && resource.data.status == 'pronto' &&
+            request.resource.data.status == 'atribuido' &&
+            request.resource.data.assignedRiderUid == request.auth.uid) ||
+          (deliveryRole('entregador') && resource.data.assignedRiderUid == request.auth.uid &&
+            ((resource.data.status == 'atribuido' && request.resource.data.status == 'recolhido') ||
+             (resource.data.status == 'recolhido' && request.resource.data.status == 'em_rota') ||
+             (resource.data.status == 'em_rota' && request.resource.data.status == 'entregue'))) ||
+          (resource.data.buyerUid == request.auth.uid &&
+            resource.data.status == 'recebido' && request.resource.data.status == 'cancelado')
+        );
+      allow delete: if deliveryAdmin();
+      match /messages/{messageId} {
+        allow get, list: if deliveryOrderRead(get(/databases/$(database)/documents/deliveryOrders/$(orderId)).data);
+        allow create: if deliverySignedIn() &&
+          deliveryOrderRead(get(/databases/$(database)/documents/deliveryOrders/$(orderId)).data) &&
+          request.resource.data.keys().hasOnly(['senderUid','senderName','text','createdAt']) &&
+          request.resource.data.senderUid == request.auth.uid &&
+          request.resource.data.text is string && request.resource.data.text.size() > 0 &&
+          request.resource.data.text.size() <= 1000 && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    match /deliveryRiderPresence/{uid} {
+      allow read: if deliveryAdmin() || (deliverySignedIn() && request.auth.uid == uid);
+      allow create, update: if deliverySignedIn() && request.auth.uid == uid &&
+        deliveryRole('entregador') &&
+        request.resource.data.keys().hasOnly(['uid','name','available','updatedAt']) &&
+        request.resource.data.uid == uid && request.resource.data.available is bool &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if deliveryAdmin();
+    }
+
+    match /deliveryLocations/{orderId} {
+      allow read: if deliveryAdmin() || (deliverySignedIn() &&
+        (get(/databases/$(database)/documents/deliveryOrders/$(orderId)).data.buyerUid == request.auth.uid ||
+         get(/databases/$(database)/documents/deliveryOrders/$(orderId)).data.storeOwnerUid == request.auth.uid ||
+         get(/databases/$(database)/documents/deliveryOrders/$(orderId)).data.assignedRiderUid == request.auth.uid));
+      allow create, update: if deliverySignedIn() &&
+        get(/databases/$(database)/documents/deliveryOrders/$(orderId)).data.assignedRiderUid == request.auth.uid &&
+        request.resource.data.riderUid == request.auth.uid &&
+        request.resource.data.lat is number && request.resource.data.lng is number &&
+        request.resource.data.accuracy is number && request.resource.data.updatedAt == request.time;
+      allow delete: if deliveryAdmin();
+    }
+
+    match /deliveryStoreApplications/{id} {
+      allow create: if deliverySignedIn() && request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'pending' && request.resource.data.createdAt == request.time;
+      allow read: if deliveryAdmin() || (deliverySignedIn() && resource.data.uid == request.auth.uid);
+      allow update: if deliveryAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedAt','reviewedBy']);
+      allow delete: if deliveryAdmin();
+    }
+    match /deliveryRiderApplications/{id} {
+      allow create: if deliverySignedIn() && request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'pending' && request.resource.data.createdAt == request.time;
+      allow read: if deliveryAdmin() || (deliverySignedIn() && resource.data.uid == request.auth.uid);
+      allow update: if deliveryAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedAt','reviewedBy']);
+      allow delete: if deliveryAdmin();
+    }
+    match /deliveryAffiliateApplications/{id} {
+      allow create: if deliverySignedIn() && request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'pending' && request.resource.data.createdAt == request.time;
+      allow read: if deliveryAdmin() || (deliverySignedIn() && resource.data.uid == request.auth.uid);
+      allow update, delete: if deliveryAdmin();
+    }
+    match /deliveryWalletRequests/{id} {
+      allow create: if deliverySignedIn() && request.resource.data.uid == request.auth.uid &&
+        request.resource.data.kind in ['deposit','withdraw'] &&
+        request.resource.data.amount is number && request.resource.data.amount > 0 &&
+        request.resource.data.currency == 'AOA' && request.resource.data.status == 'pending' &&
+        request.resource.data.createdAt == request.time;
+      allow read: if deliveryAdmin() || (deliverySignedIn() && resource.data.uid == request.auth.uid);
+      allow update: if deliveryAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedAt','reviewedBy']);
+      allow delete: if false;
+    }
+    match /deliverySupportTickets/{id} {
+      allow create: if deliverySignedIn() && request.resource.data.uid == request.auth.uid &&
+        request.resource.data.message is string && request.resource.data.message.size() > 2 &&
+        request.resource.data.message.size() <= 1500 && request.resource.data.status == 'open' &&
+        request.resource.data.createdAt == request.time;
+      allow read: if deliveryAdmin() || (deliverySignedIn() && resource.data.uid == request.auth.uid);
+      allow update: if deliveryAdmin();
+      allow delete: if false;
+    }
+
   }
 }
