@@ -1,0 +1,6 @@
+{
+  "name": "O Bega",
+  "description": "Plataforma de comércio rápido e entregas sob demanda em Luanda. Supermercado BegaMart, restaurantes, farmácia, eletrónica, flores e compras por grosso em minutos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

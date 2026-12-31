@@ -1,0 +1,459 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Hardened Primitives
+    // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'gildoqueta4@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidShopId(shopId) {
+      return shopId is string && shopId in ['burger', 'begamart', 'farmacia', 'tech', 'banca'];
+    }
+
+    function isValidHexColor(color) {
+      return color is string && color.size() == 7 && color.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    function isValidKeywords(keywords) {
+      return keywords is list &&
+        keywords.size() <= 12 &&
+        (keywords.size() == 0 || (keywords[0] is string && keywords[0].size() >= 1 && keywords[0].size() <= 40));
+    }
+
+    function isValidOrderItems(items) {
+      return items is list &&
+        items.size() >= 1 &&
+        items.size() <= 20 &&
+        items[0] is map &&
+        items[0].keys().hasAll(['itemId', 'name', 'price', 'quantity', 'shopId']) &&
+        items[0].keys().hasOnly(['itemId', 'name', 'price', 'quantity', 'shopId']) &&
+        items[0].itemId is string && items[0].itemId.size() >= 1 && items[0].itemId.size() <= 128 &&
+        items[0].name is string && items[0].name.size() >= 1 && items[0].name.size() <= 80 &&
+        items[0].price is number && items[0].price >= 0 && items[0].price <= 5000000 &&
+        items[0].quantity is number && items[0].quantity >= 1 && items[0].quantity <= 99 &&
+        isValidShopId(items[0].shopId);
+    }
+
+    // ------------------------------------------------------------------
+    // Validation Blueprints (called on BOTH create and update; no existing/diff)
+    // ------------------------------------------------------------------
+    function isValidUserProfile(data, pathUserId) {
+      return data.keys().hasAll([
+          'uid', 'name', 'role', 'shirtColor', 'hatColor',
+          'walletKz', 'begaCoins', 'deliveriesDone', 'itemsSold',
+          'itemsBought', 'neighborhood', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'email', 'role', 'shirtColor', 'hatColor',
+          'walletKz', 'begaCoins', 'deliveriesDone', 'itemsSold',
+          'itemsBought', 'xp', 'level', 'missionsDone', 'neighborhood', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == pathUserId && isValidId(data.uid) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 48 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+        data.role is string && data.role in ['cliente', 'estafeta', 'vendedor', 'construtor'] &&
+        isValidHexColor(data.shirtColor) &&
+        isValidHexColor(data.hatColor) &&
+        data.walletKz is number && data.walletKz >= 0 && data.walletKz <= 50000000 &&
+        data.begaCoins is number && data.begaCoins >= 0 && data.begaCoins <= 10000000 &&
+        data.deliveriesDone is number && data.deliveriesDone >= 0 && data.deliveriesDone <= 1000000 &&
+        data.itemsSold is number && data.itemsSold >= 0 && data.itemsSold <= 1000000 &&
+        data.itemsBought is number && data.itemsBought >= 0 && data.itemsBought <= 1000000 &&
+        (!('xp' in data) || (data.xp is number && data.xp >= 0 && data.xp <= 10000000)) &&
+        (!('level' in data) || (data.level is number && data.level >= 1 && data.level <= 50)) &&
+        (!('missionsDone' in data) || (data.missionsDone is number && data.missionsDone >= 0 && data.missionsDone <= 1000000)) &&
+        data.neighborhood is string && data.neighborhood.size() >= 1 && data.neighborhood.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSignal(data, parentUserId) {
+      return data.keys().hasAll(['ownerUid', 'term', 'source', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'term', 'source', 'shopId', 'createdAt']) &&
+        data.ownerUid is string && data.ownerUid == parentUserId && isValidId(data.ownerUid) &&
+        data.term is string && data.term.size() >= 1 && data.term.size() <= 80 &&
+        data.source is string && data.source in ['pesquisa', 'compra', 'venda'] &&
+        (!('shopId' in data) || isValidShopId(data.shopId)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidItem(data) {
+      return data.keys().hasAll([
+          'name', 'shopId', 'category', 'price', 'description',
+          'keywords', 'color', 'sellerUid', 'isPlayerItem',
+          'inStock', 'salesCount', 'searchHits', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'shopId', 'category', 'price', 'description',
+          'keywords', 'color', 'sellerName', 'sellerUid', 'isPlayerItem',
+          'inStock', 'salesCount', 'searchHits', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        isValidShopId(data.shopId) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.price is number && data.price >= 100 && data.price <= 5000000 &&
+        data.description is string && data.description.size() <= 280 &&
+        isValidKeywords(data.keywords) &&
+        isValidHexColor(data.color) &&
+        (!('sellerName' in data) || (data.sellerName is string && data.sellerName.size() <= 48)) &&
+        data.sellerUid is string && isValidId(data.sellerUid) &&
+        data.isPlayerItem is bool &&
+        data.inStock is bool &&
+        data.salesCount is number && data.salesCount >= 0 && data.salesCount <= 10000000 &&
+        data.searchHits is number && data.searchHits >= 0 && data.searchHits <= 10000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'orderCode', 'buyerUid', 'buyerName', 'items', 'total',
+          'shopId', 'status', 'isAutoDrop', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderCode', 'buyerUid', 'buyerName', 'items', 'total',
+          'shopId', 'status', 'isAutoDrop', 'note', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orderCode is string && data.orderCode.size() >= 3 && data.orderCode.size() <= 24 &&
+        data.orderCode.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.buyerUid is string && isValidId(data.buyerUid) &&
+        data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 48 &&
+        isValidOrderItems(data.items) &&
+        data.total is number && data.total >= 0 && data.total <= 100000000 &&
+        isValidShopId(data.shopId) &&
+        data.status is string && data.status in ['confirmado', 'a-caminho', 'entregue'] &&
+        data.isAutoDrop is bool &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorldConfig(data) {
+      return data.keys().hasAll(['adminDomainLabel', 'welcomeBanner', 'lighting', 'worldSeed', 'updatedAt']) &&
+        data.keys().hasOnly(['adminDomainLabel', 'welcomeBanner', 'lighting', 'worldSeed', 'updatedAt']) &&
+        data.adminDomainLabel is string && data.adminDomainLabel.size() >= 1 && data.adminDomainLabel.size() <= 80 &&
+        data.welcomeBanner is string && data.welcomeBanner.size() >= 1 && data.welcomeBanner.size() <= 160 &&
+        data.lighting is string && data.lighting in ['dia', 'por-do-sol', 'noite'] &&
+        data.worldSeed is string && data.worldSeed.size() >= 1 && data.worldSeed.size() <= 32 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAlgoConfig(data) {
+      return data.keys().hasAll(['searchWeight', 'saleWeight', 'purchaseWeight', 'autoDispatchEnabled', 'updatedAt']) &&
+        data.keys().hasOnly(['searchWeight', 'saleWeight', 'purchaseWeight', 'autoDispatchEnabled', 'updatedAt']) &&
+        data.searchWeight is number && data.searchWeight >= 1 && data.searchWeight <= 10 &&
+        data.saleWeight is number && data.saleWeight >= 1 && data.saleWeight <= 10 &&
+        data.purchaseWeight is number && data.purchaseWeight >= 1 && data.purchaseWeight <= 10 &&
+        data.autoDispatchEnabled is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDockerContainer(node) {
+      return node is map &&
+        node.keys().hasAll(['id', 'name', 'kind', 'endpoint', 'mode', 'enabled', 'weight', 'connectsTo', 'description']) &&
+        node.keys().hasOnly(['id', 'name', 'kind', 'endpoint', 'mode', 'enabled', 'weight', 'connectsTo', 'targetShopId', 'externalUrl', 'description']) &&
+        isValidId(node.id) &&
+        node.name is string && node.name.size() >= 1 && node.name.size() <= 48 &&
+        node.kind is string && node.kind in ['pesquisa', 'banca', 'compras', 'motor', 'entrega', 'api-custom'] &&
+        node.endpoint is string && node.endpoint.size() >= 1 && node.endpoint.size() <= 80 &&
+        node.mode is string && node.mode in ['interno', 'api-externa'] &&
+        node.enabled is bool &&
+        node.weight is number && node.weight >= 0 && node.weight <= 10 &&
+        node.connectsTo is list && node.connectsTo.size() <= 8 &&
+        (node.connectsTo.size() == 0 || (node.connectsTo[0] is string && node.connectsTo[0].size() <= 64)) &&
+        (!('targetShopId' in node) || isValidShopId(node.targetShopId)) &&
+        (!('externalUrl' in node) || (
+          node.externalUrl is string &&
+          node.externalUrl.size() <= 200 &&
+          node.externalUrl.matches('^https://[^\\s/@]+(\\.[^\\s/@]+)+(/\\S*)?$') &&
+          !node.externalUrl.matches('^https://(localhost|127\\.|10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[0-1])\\.|0\\.|\\[::1\\]).*')
+        )) &&
+        node.description is string && node.description.size() <= 160;
+    }
+
+    function isValidDockerConfig(data) {
+      return data.keys().hasAll(['containers', 'updatedAt']) &&
+        data.keys().hasOnly(['containers', 'updatedAt']) &&
+        data.containers is list &&
+        data.containers.size() >= 1 &&
+        data.containers.size() <= 12 &&
+        isValidDockerContainer(data.containers[0]) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'note', 'createdAt']) &&
+        data.uid is string && data.uid == adminUid && isValidId(data.uid) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 120)) &&
+        data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Users (PII-isolated private profile per player)
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        isOwner(userId) &&
+        incoming().walletKz <= 120000 &&
+        incoming().begaCoins <= 250 &&
+        incoming().deliveriesDone == 0 &&
+        incoming().itemsSold == 0 &&
+        incoming().itemsBought == 0 &&
+        (!('xp' in incoming()) || incoming().xp == 0) &&
+        (!('level' in incoming()) || incoming().level == 1) &&
+        (!('missionsDone' in incoming()) || incoming().missionsDone == 0) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin can adjust profile/bonus/role
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'walletKz', 'begaCoins', 'updatedAt'
+          ])) ||
+          // Tier 2: Owner updates appearance/name/neighborhood
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'role', 'shirtColor', 'hatColor', 'neighborhood', 'updatedAt'
+          ])) ||
+          // Tier 3: Owner updates gameplay counters & bounded virtual wallet / XP progression delta
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'walletKz', 'begaCoins', 'deliveriesDone', 'itemsSold', 'itemsBought', 'xp', 'level', 'missionsDone', 'updatedAt'
+          ]) &&
+            incoming().walletKz <= existing().walletKz + 100000 &&
+            incoming().begaCoins <= existing().begaCoins + 500 &&
+            incoming().deliveriesDone >= existing().deliveriesDone &&
+            incoming().deliveriesDone <= existing().deliveriesDone + 5 &&
+            incoming().itemsSold >= existing().itemsSold &&
+            incoming().itemsSold <= existing().itemsSold + 5 &&
+            incoming().itemsBought >= existing().itemsBought &&
+            incoming().itemsBought <= existing().itemsBought + 20 &&
+            (!('xp' in incoming()) || (
+              incoming().xp >= ('xp' in existing() ? existing().xp : 0) &&
+              incoming().xp <= ('xp' in existing() ? existing().xp : 0) + 500
+            )) &&
+            (!('level' in incoming()) || (
+              incoming().level >= ('level' in existing() ? existing().level : 1) &&
+              incoming().level <= ('level' in existing() ? existing().level : 1) + 5
+            )) &&
+            (!('missionsDone' in incoming()) || (
+              incoming().missionsDone >= ('missionsDone' in existing() ? existing().missionsDone : 0) &&
+              incoming().missionsDone <= ('missionsDone' in existing() ? existing().missionsDone : 0) + 5
+            )))
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // Master Gate subcollection: Private per-user algorithm signals
+      match /signals/{signalId} {
+        allow get: if isValidId(userId) && isValidId(signalId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(signalId) &&
+          isValidSignal(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          isOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(signalId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Marketplace Catalog Items
+    // ------------------------------------------------------------------
+    match /items/{itemId} {
+      allow get: if isValidId(itemId) && isSignedIn() && (
+        existing().inStock == true ||
+        existing().sellerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.inStock == true ||
+        resource.data.sellerUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(itemId) &&
+        isValidItem(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().isPlayerItem == true &&
+            incoming().shopId == 'banca' &&
+            incoming().sellerUid == request.auth.uid &&
+            incoming().salesCount == 0 &&
+            incoming().searchHits == 0
+          )
+        );
+
+      allow update: if isVerifiedUser() &&
+        isValidId(itemId) &&
+        isValidItem(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().sellerUid == existing().sellerUid &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin manages stock, pricing, details
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'shopId', 'category', 'price', 'description',
+            'keywords', 'color', 'inStock', 'salesCount', 'searchHits', 'updatedAt'
+          ])) ||
+          // Tier 2: Seller edits own stall item
+          (existing().sellerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'category', 'price', 'description',
+              'keywords', 'color', 'inStock', 'updatedAt'
+            ])) ||
+          // Tier 3: Signed-in player increments sales/search counter cleanly
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'salesCount', 'searchHits', 'updatedAt'
+          ]) &&
+            incoming().salesCount >= existing().salesCount &&
+            incoming().salesCount <= existing().salesCount + 20 &&
+            incoming().searchHits >= existing().searchHits &&
+            incoming().searchHits <= existing().searchHits + 5)
+        );
+
+      allow delete: if isValidId(itemId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().isPlayerItem == true && existing().sellerUid == request.auth.uid)
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // Orders (Private per buyer, terminal lock on 'entregue')
+    // ------------------------------------------------------------------
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        (isSignedIn() && existing().buyerUid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.buyerUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().buyerUid == request.auth.uid &&
+        incoming().status == 'a-caminho' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().buyerUid == existing().buyerUid &&
+        incoming().orderCode == existing().orderCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin can always update status (even overriding terminal state)
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt'])) ||
+          // Tier 2: Buyer confirms delivery arrival (terminal state lock prevents reopening)
+          (existing().buyerUid == request.auth.uid &&
+            existing().status != 'entregue' &&
+            incoming().status == 'entregue' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Global Configuration (Admin-writable, readable by authenticated users)
+    // ------------------------------------------------------------------
+    match /config/world {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+        isValidWorldConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /config/algo {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+        isValidAlgoConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /config/docker {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+        isValidDockerConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Trusted Admins Collection
+    // ------------------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        isValidId(adminUid) &&
+        isValidAdminRecord(incoming(), adminUid) &&
+        incoming().createdAt == request.time;
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+  }
+}

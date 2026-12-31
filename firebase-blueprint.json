@@ -1,0 +1,407 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private player profile, role identity, avatar appearance, wallet balance, and gameplay counters isolated per user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["cliente", "estafeta", "vendedor", "construtor"]
+        },
+        "shirtColor": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "maxLength": 7
+        },
+        "hatColor": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "maxLength": 7
+        },
+        "walletKz": {
+          "type": "number",
+          "description": "Virtual game currency balance in Kwanza (non-negative, capped)."
+        },
+        "begaCoins": {
+          "type": "number",
+          "description": "Virtual loyalty coins earned from buying and selling."
+        },
+        "deliveriesDone": {
+          "type": "number"
+        },
+        "itemsSold": {
+          "type": "number"
+        },
+        "itemsBought": {
+          "type": "number"
+        },
+        "xp": {
+          "type": "number",
+          "description": "Cumulative experience points earned from deliveries and missions."
+        },
+        "level": {
+          "type": "number",
+          "description": "Player delivery rank level derived from XP (1–50)."
+        },
+        "missionsDone": {
+          "type": "number",
+          "description": "Total completed courier missions."
+        },
+        "neighborhood": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "role",
+        "shirtColor",
+        "hatColor",
+        "walletKz",
+        "begaCoins",
+        "deliveriesDone",
+        "itemsSold",
+        "itemsBought",
+        "neighborhood",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AlgorithmSignal": {
+      "title": "AlgorithmSignal",
+      "description": "Per-user private algorithm signal capturing searches, purchases, and stall sales.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "term": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "source": {
+          "type": "string",
+          "enum": ["pesquisa", "compra", "venda"]
+        },
+        "shopId": {
+          "type": "string",
+          "enum": ["burger", "begamart", "farmacia", "tech", "banca"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "term", "source", "createdAt"]
+    },
+    "GameItem": {
+      "title": "GameItem",
+      "description": "Catalog product sold in one of the Luanda voxel plaza shops or in a player stall.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shopId": {
+          "type": "string",
+          "enum": ["burger", "begamart", "farmacia", "tech", "banca"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "price": {
+          "type": "number"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "keywords": {
+          "type": "array",
+          "description": "Up to 12 search keywords used by the recommendation engine."
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "maxLength": 7
+        },
+        "sellerName": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "sellerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isPlayerItem": {
+          "type": "boolean"
+        },
+        "inStock": {
+          "type": "boolean"
+        },
+        "salesCount": {
+          "type": "number"
+        },
+        "searchHits": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "shopId",
+        "category",
+        "price",
+        "description",
+        "keywords",
+        "color",
+        "sellerUid",
+        "isPlayerItem",
+        "inStock",
+        "salesCount",
+        "searchHits",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GameOrder": {
+      "title": "GameOrder",
+      "description": "Delivery order placed by a signed-in player with private ownership isolation.",
+      "type": "object",
+      "properties": {
+        "orderCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of 1 to 20 ordered item snapshots."
+        },
+        "total": {
+          "type": "number"
+        },
+        "shopId": {
+          "type": "string",
+          "enum": ["burger", "begamart", "farmacia", "tech", "banca"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmado", "a-caminho", "entregue"]
+        },
+        "isAutoDrop": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderCode",
+        "buyerUid",
+        "buyerName",
+        "items",
+        "total",
+        "shopId",
+        "status",
+        "isAutoDrop",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorldConfig": {
+      "title": "WorldConfig",
+      "description": "Global voxel plaza appearance and admin console domain settings.",
+      "type": "object",
+      "properties": {
+        "adminDomainLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "welcomeBanner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "lighting": {
+          "type": "string",
+          "enum": ["dia", "por-do-sol", "noite"]
+        },
+        "worldSeed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["adminDomainLabel", "welcomeBanner", "lighting", "worldSeed", "updatedAt"]
+    },
+    "AlgoConfig": {
+      "title": "AlgoConfig",
+      "description": "Global algorithm scoring weights controlled exclusively by administrators.",
+      "type": "object",
+      "properties": {
+        "searchWeight": {
+          "type": "number"
+        },
+        "saleWeight": {
+          "type": "number"
+        },
+        "purchaseWeight": {
+          "type": "number"
+        },
+        "autoDispatchEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "searchWeight",
+        "saleWeight",
+        "purchaseWeight",
+        "autoDispatchEnabled",
+        "updatedAt"
+      ]
+    },
+    "DockerConfig": {
+      "title": "DockerConfig",
+      "description": "Modular algorithm app-objects (virtual Docker containers) and their API connections.",
+      "type": "object",
+      "properties": {
+        "containers": {
+          "type": "array",
+          "description": "Bounded list of up to 12 independent app-object containers."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["containers", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin allowlist document granting elevated console privileges.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private user account documents containing role, avatar customization, wallet, and optional email."
+    },
+    "/users/{userId}/signals/{signalId}": {
+      "schema": { "$ref": "AlgorithmSignal" },
+      "description": "Per-user algorithm signal history isolated from all other players."
+    },
+    "/items/{itemId}": {
+      "schema": { "$ref": "GameItem" },
+      "description": "World marketplace catalog combining official store items and player-created stall items."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "GameOrder" },
+      "description": "Player delivery orders with owner-scoped read isolation and terminal delivery state lock."
+    },
+    "/config/world": {
+      "schema": { "$ref": "WorldConfig" },
+      "description": "Global world lighting, welcome banner, and admin domain label."
+    },
+    "/config/algo": {
+      "schema": { "$ref": "AlgoConfig" },
+      "description": "Global algorithm weights managed by admins."
+    },
+    "/config/docker": {
+      "schema": { "$ref": "DockerConfig" },
+      "description": "Global virtual Docker container graph for the O Bega algorithm."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "AdminRecord" },
+      "description": "Server-enforced admin membership records."
+    }
+  }
+}
